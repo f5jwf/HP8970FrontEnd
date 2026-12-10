@@ -1,0 +1,132 @@
+import os
+import time
+import numpy as np
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+
+from config.settings_service import AppSettings, SettingsService
+from core.models import ENRPoint, ENRTable
+from ui.main_window import MainWindow
+from ui.measurement_plot import smooth_trace
+from version import VERSION
+
+
+def until(app, condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if condition():
+            return
+        time.sleep(0.01)
+    raise AssertionError("Timed out waiting for Qt")
+
+
+def test_frontend_workflow_and_persistence(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    service = SettingsService(tmp_path / "settings.json")
+    window = MainWindow(service, AppSettings())
+    window.show()
+    view = window.measurement
+    try:
+        assert window.windowTitle().endswith(f"V{VERSION}")
+        assert [window.tabs.tabText(i) for i in range(2)] == ["NF / Gain", "ENR Loader"]
+        assert [window.enr.tabText(i) for i in range(2)] == ["ENR Table", "ENR Calibration"]
+        assert window.tabs.currentIndex() == 0
+        view.smoothing.setCurrentText("16")
+        requested = []
+
+        def select_calibration_factor(parent, title, label, factors, current, editable):
+            assert factors[current] == "4"
+            return "8", True
+
+        with monkeypatch.context() as patches:
+            patches.setattr(QInputDialog, "getItem", select_calibration_factor)
+            patches.setattr(window, "_submit", lambda action, payload: requested.append((action, payload)))
+            window.calibrate()
+        [(action, (config, calibration_factor))] = requested
+        assert action == "Calibrate receiver"
+        assert config.smoothing == 16 and calibration_factor == 8
+        saved = service.load()
+        assert saved.receiver_calibration_smoothing == 8 and saved.measurement["smoothing"] == 16
+        view.simulation.setChecked(True)
+        view.mode.setCurrentText("Downconverter")
+        view.stop.setValue(1400)
+        view.start.setValue(1200)
+        window.start_sweep(False)
+        assert window.active == "Sweep"
+        assert not window._submit("Test HP8970")
+        until(app, lambda: window.active is None)
+        assert view.results[0].rf_hz == 8_300_000_000 and view.results[-1].status == "OK"
+        raw_gain = view.results[0].gain_db
+        view.display_smoothing.setValue(20)
+        assert view.plot.gain_display[0] != raw_gain
+        assert view.results[0].gain_db == raw_gain
+        view.table.selectRow(3)
+        assert view.plot.cursor.value() == 8330
+        view.plot.point_selected.emit(4)
+        assert view.table.currentRow() == 4
+        view.plot.gain_view.setYRange(20, 30, padding=0)
+        view.plot.nf_view.setYRange(0, 3, padding=0)
+        assert view.plot.gain_view.viewRange()[1] != view.plot.nf_view.viewRange()[1]
+        view.plot._toggle("Markers", False)
+        view.write_pdf(str(tmp_path / "report.pdf"), "Simulated NF / Gain")
+        assert (tmp_path / "report.pdf").read_bytes().startswith(b"%PDF")
+        window.start_sweep(True)
+        until(app, lambda: view.sweep >= 2)
+        assert "Simulated" in view.table.item(20, 3).text()
+        window.stop()
+        until(app, lambda: window.active is None)
+        assert view.results[-1].status == "OK"
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
+
+    reopened = MainWindow(service, service.load())
+    try:
+        assert reopened.measurement.center.value() == 8400
+        assert reopened.measurement.smoothing.currentText() == "16"
+        assert reopened.settings.receiver_calibration_smoothing == 8
+        assert reopened.measurement.display_smoothing.value() == 20
+        assert reopened.measurement.plot.state()["limits"]["Gain"] == [20, 30]
+        assert reopened.measurement.plot.state()["limits"]["NF"] == [0, 3]
+        assert not reopened.measurement.plot.options["Markers"]
+    finally:
+        reopened.close()
+        until(app, lambda: not reopened.thread.isRunning())
+
+
+def test_display_smoothing_uses_bandwidth_and_preserves_gaps():
+    x = np.arange(7, dtype=float)
+    raw = np.array([3, 0, 3, np.nan, 12, 0, 12])
+    np.testing.assert_equal(smooth_trace(x, raw, 0), raw)
+    np.testing.assert_allclose(smooth_trace(x, raw, 40), [1.5, 2, 1.5, np.nan, 6, 8, 6])
+    np.testing.assert_equal(raw, [3, 0, 3, np.nan, 12, 0, 12])
+
+
+def test_incomplete_upload_is_not_marked_as_working_enr(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(SettingsService(tmp_path / "settings.json"), AppSettings())
+    report = {}
+
+    def capture(box):
+        report["summary"] = box.informativeText()
+        report["rows"] = box.detailedText()
+
+    monkeypatch.setattr(QMessageBox, "exec", capture)
+    window.pending_enr_name = "Noise source"
+    window.pending_enr_table = ENRTable([ENRPoint(10, "MHz", 5.51)])
+    result = {
+        "expected_points": 1, "verified_points": 0, "matches": 0, "points": [],
+        "tolerance_db": 0.005, "error": "10 MHz: Read timeout",
+    }
+    try:
+        window._show_enr_verification("Upload ENR", result)
+        assert window.working_enr_table is None
+        assert "incomplete" in window.enr.transfer_status.text()
+        assert "10 MHz: Read timeout" in report["summary"]
+        assert "Not read" in report["rows"]
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())

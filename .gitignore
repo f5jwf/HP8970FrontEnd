@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+config/app_settings.json
+config/app_settings.tmp
+logs/
+test_artifacts/
+dist/
+build/
