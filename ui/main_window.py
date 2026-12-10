@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QProgressBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from core.enr_campaign import Curve, PHASES
 from core.measurement import MHZ, SMOOTHING_FACTORS
 from ui.communication_worker import CommunicationWorker
 from ui.enr_loader import ENRLoaderWidget
@@ -33,6 +34,8 @@ class MainWindow(QMainWindow):
         self.calibrated_here = False
         self.pending_enr_name = ""
         self.working_enr_table = None
+        self.enr_plan = None
+        self.instrument_connected = False
         self.setWindowTitle(f"HP8970 Frontend — V{VERSION}")
         self.resize(1110, 780)
 
@@ -72,6 +75,9 @@ class MainWindow(QMainWindow):
         self.measurement.enr_changed.connect(self._forget_working_enr)
         self.enr.instrument_requested.connect(self._enr_operation)
         self.enr.message.connect(self.statusBar().showMessage)
+        self.enr.campaign.calibrate_requested.connect(self.calibrate_enr)
+        self.enr.campaign.acquire_requested.connect(self.acquire_enr)
+        self.enr.campaign.stop_requested.connect(self.stop)
         for widget in (
             self.measurement.mode, self.measurement.sideband, self.measurement.center,
             self.measurement.lo, self.measurement.start, self.measurement.stop, self.measurement.step,
@@ -93,6 +99,7 @@ class MainWindow(QMainWindow):
         self.worker.connection.connect(self._set_connection)
         self.worker.sweep_started.connect(self._begin_pass)
         self.worker.point.connect(self._point)
+        self.worker.campaign_point.connect(self._campaign_point)
         self.worker.operation_status.connect(self._show_operation_status)
         self.thread.start()
         self.plot_timer = QTimer(self)
@@ -101,13 +108,21 @@ class MainWindow(QMainWindow):
 
     def _set_connection(self, connected: bool) -> None:
         self.connection.setText("Prologix connected" if connected else "Disconnected")
+        if self.instrument_connected and not connected:
+            self.working_enr_table = None
+        self.instrument_connected = connected
+        if not connected and self.enr_plan and not self.enr_plan.settings.simulated:
+            self.enr.campaign.invalidate("Prologix disconnected", force=self.active == "ENR Acquire")
+            self.enr_plan = None
+            self.working_enr_table = None
         if not connected and self.calibrated_here:
             self.calibrated_here = False
             self._calibration_label()
 
     def _show_operation_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
-        self.enr.transfer_status.setText(message)
+        if self.active in {"Upload ENR", "Verify ENR"}:
+            self.enr.transfer_status.setText(message)
 
     def _menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -132,7 +147,7 @@ class MainWindow(QMainWindow):
         self.settings.window_geometry = bytes(self.saveGeometry().toHex()).decode("ascii")
         self.settings.enr_slot_default = self.enr.slot.value()
         self.settings.last_active_tab = self.enr.tabText(self.enr.currentIndex())
-        self.settings.calibration_rows = self.enr.campaign_rows()
+        self.settings.enr_calibration = self.enr.campaign.data.to_dict()
         self.settings_service.save(self.settings)
 
     def configure(self) -> None:
@@ -158,6 +173,11 @@ class MainWindow(QMainWindow):
     def _submit(self, operation: str, payload=None) -> bool:
         if self.active is not None:
             return False
+        if operation in {"Disconnect", "Upload ENR", "Verify ENR", "Calibrate receiver"} or (
+            operation == "Sweep" and not payload[2]
+        ):
+            self.enr.campaign.invalidate(operation)
+            self.enr_plan = None
         self.active = operation
         self.cancel = Event()
         self.instrument_menu.setEnabled(False)
@@ -167,6 +187,10 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 0)
             self.progress.show()
             self.statusBar().showMessage(f"Calibrating receiver | Smoothing {payload[1]}")
+        elif operation == "ENR Calibrate":
+            self.progress.setRange(0, 0)
+            self.progress.show()
+            self.statusBar().showMessage("ENR: calibrating receiver")
         else:
             self.statusBar().showMessage(operation)
         self.request.emit(operation, replace(self.settings), payload, self.cancel)
@@ -187,6 +211,8 @@ class MainWindow(QMainWindow):
 
     def _forget_working_enr(self) -> None:
         self.working_enr_table = None
+        self.enr.campaign.invalidate("Working ENR changed")
+        self.enr_plan = None
         self.calibrated_here = False
         self._calibration_label()
 
@@ -229,6 +255,7 @@ class MainWindow(QMainWindow):
     def stop(self) -> None:
         self.cancel.set()
         self.measurement.halt.setEnabled(False)
+        self.enr.campaign.stop_button.setEnabled(False)
         self.statusBar().showMessage("Stopping...")
 
     def _begin_pass(self, sweep: int) -> None:
@@ -241,6 +268,94 @@ class MainWindow(QMainWindow):
         self.progress.setValue(index)
         prefix = "Simulation" if self.measurement.result_simulation else "Sweep"
         self.statusBar().showMessage(f"{prefix} {point.sweep} | {index}/{self.progress.maximum()} | {point.status}")
+
+    def calibrate_enr(self) -> None:
+        if self.active:
+            return
+        widget = self.enr.campaign
+        camp = widget.data
+        simulated = camp.settings.simulated
+        try:
+            plan = widget.plan(self._calibration_address())
+            if not simulated and self.settings.device_type == "HP8970A":
+                if self.working_enr_table is None or Curve.from_enr(self.working_enr_table) != plan.reference:
+                    raise ValueError("In ENR Table, use Upload & Verify or Verify on Instrument with this REF table first.")
+            if not simulated and self.working_enr_table is not None and Curve.from_enr(self.working_enr_table) != plan.reference:
+                raise ValueError("The campaign REF table does not match the verified working ENR.")
+        except ValueError as exc:
+            self._show_error("ENR Calibration", str(exc))
+            return
+        cfg = plan.receiver
+        warning = ""
+        temps = [camp.metadata.get(key) for key in ("temp_ref", "temp_dut")]
+        if all(isinstance(value, (int, float)) for value in temps):
+            if abs(temps[0] - temps[1]) > camp.settings.temp_limit:
+                warning = f"\nCold temperatures differ by more than {camp.settings.temp_limit:g} C."
+        else:
+            warning = "\nCold temperatures not both recorded."
+        if cfg.mode == "Downconverter":
+            warning += f"\nConfirm LO {cfg.lo_hz / MHZ:g} MHz and image rejection for {cfg.sideband}."
+        if not simulated and self.settings.device_type == "HP8970B":
+            warning += "\nConfirm the active HP8970B REF table at the instrument; slot readback is not supported."
+        if camp.calibration_id:
+            warning += "\nStarting a new calibration discards this campaign's acquired readings."
+        if not simulated:
+            warning += "\nLet the receiver warm up for at least one hour and stabilize both sources. "
+            warning += "Check connections and avoid leaving the source powered for long periods. "
+            warning += "Temperatures are recorded only; no instrument cold-temperature correction is applied."
+        prefix = "SIMULATED receiver" if simulated else "Connect NS REF directly to the HP8970 input and confirm the REF ENR is active."
+        if not widget.ask(
+            f"{prefix}\n\n{cfg.mode} | Physical input {cfg.start_hz / MHZ:g} to {cfg.stop_hz / MHZ:g} MHz "
+            f"by {cfg.step_hz / MHZ:g} MHz | Calibration smoothing {plan.settings.cal_smoothing}."
+            f"\nConfirm this regular receiver calibration grid.{warning}"
+        ):
+            return
+        widget.prepare_calibration()
+        self.enr_plan = plan
+        if not simulated:
+            self.calibrated_here = False
+            self._calibration_label()
+        logging.getLogger(__name__).info(
+            "ENR calibration %s %s REF=%s model=%s connection=%s RF=[%d..%d] FI=[%d..%d] step=%d points=%d settings=%s",
+            camp.metadata, plan.settings.segment, plan.reference.fingerprint, plan.model, plan.identity,
+            plan.points[0].rf_hz, plan.points[-1].rf_hz, cfg.start_hz, cfg.stop_hz, cfg.step_hz,
+            len(plan.points), plan.settings,
+        )
+        self._submit("ENR Calibrate", plan)
+
+    def acquire_enr(self, phase) -> None:
+        widget = self.enr.campaign
+        plan = self.enr_plan
+        if self.active or not widget.session or plan is None or phase not in PHASES:
+            return
+        prerequisites = {"REF": None, "DUT": "REF", "REF2": "DUT"}[phase]
+        if prerequisites and prerequisites not in widget.data.completed:
+            return
+        instructions = {
+            "REF": "Connect NS REF to the input reference plane of the complete setup.",
+            "DUT": "Replace NS REF with NS DUT at the same input reference plane.",
+            "REF2": "Reconnect NS REF to the same input reference plane to check drift.",
+        }
+        if not plan.settings.simulated and not widget.ask(
+            instructions[phase] + "\nConfirm that the setup, LO, sideband, working ENR table and receiver calibration are unchanged."
+        ):
+            return
+        counts = widget.prepare_phase(phase)
+        if counts is None:
+            return
+        self.progress.setRange(0, len(counts) * plan.settings.repeats)
+        self.progress.setValue(sum(counts))
+        self.progress.show()
+        self._submit("ENR Acquire", (plan, widget.session, phase, counts))
+
+    def _campaign_point(self, phase, index, reading, error):
+        if self.active == "ENR Acquire":
+            self.enr.campaign.sample(phase, index, reading, error)
+            repeats = self.enr_plan.settings.repeats
+            point = self.enr.campaign.data.points[index]
+            count = repeats if error else len(point.readings[phase])
+            self.progress.setValue(index * repeats + count)
+            self.statusBar().showMessage(f"ENR {phase} | {index + 1}/{len(self.enr_plan.points)} | {error or 'Acquiring'}")
 
     def calibrate(self) -> None:
         if self.active:
@@ -335,6 +450,30 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{label} | {count}/{len(self.measurement.results)} valid points")
         elif operation == "Calibrate receiver":
             self._finish_calibration(result)
+        elif operation == "ENR Calibrate":
+            self.enr.campaign.calibration_done(result)
+            if result and self.enr_plan and not self.enr_plan.settings.simulated:
+                config = self.enr_plan.receiver
+                self.settings.receiver_calibration = {
+                    "date": result["date"], "model": self.settings.device_type,
+                    "source": self.enr.campaign.data.metadata.get("reference_source") or "Campaign REF",
+                    "range": result["range_hz"], "address": self._calibration_address(), "mode": config.mode,
+                    "sideband": config.sideband if config.mode == "Downconverter" else None,
+                    "smoothing": self.enr_plan.settings.cal_smoothing,
+                }
+                self._calibration_label()
+            if not result:
+                self.enr_plan = None
+            self.statusBar().showMessage("ENR receiver calibrated" if result else "ENR receiver calibration stopped")
+            self._save_campaign_state()
+        elif operation == "ENR Acquire":
+            phase = self.enr.campaign.active_phase
+            self.enr.campaign.phase_done(result)
+            prefix = f"ENR {phase}"
+            if result and phase == "REF2" and self.enr.campaign.data.drift_exceeded():
+                QMessageBox.warning(self, "ENR REF drift", "REF drift exceeds the threshold. Repeat the segment before export.")
+            self.statusBar().showMessage(f"{prefix}: {'complete' if result else 'stopped; acquired readings retained'}")
+            self._save_campaign_state()
         elif operation in {"Upload ENR", "Verify ENR"}:
             self._show_enr_verification(operation, result)
         elif operation.startswith("Test"):
@@ -366,6 +505,7 @@ class MainWindow(QMainWindow):
             self._forget_working_enr()
         summary = f"{title} | {self.pending_enr_name} | {matches}/{expected} points match"
         self._show_operation_status(summary)
+        self.enr.transfer_status.setText(summary)
         report = QMessageBox(self)
         report.setWindowTitle(title)
         report.setIcon(QMessageBox.Icon.Information if passed else QMessageBox.Icon.Warning)
@@ -421,12 +561,26 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{operation}: {message}")
         QMessageBox.warning(self, operation, message)
 
+    def _save_campaign_state(self):
+        try:
+            self._save()
+        except OSError as exc:
+            self._show_error("Save campaign settings", str(exc))
+
     def _failed(self, operation: str, message: str) -> None:
         self._idle()
         if operation in {"Upload ENR", "Verify ENR"}:
             self.enr.transfer_status.setText(f"{operation} failed: {message}")
         if operation == "Sweep":
             self.measurement.finish(self.cancel.is_set())
+        if operation in {"ENR Calibrate", "ENR Acquire"}:
+            if operation == "ENR Calibrate":
+                self.enr.campaign.calibration_done(None)
+            else:
+                self.enr.campaign.invalidate(message, force=True)
+            self.enr_plan = None
+            if not self.closing:
+                self._save_campaign_state()
         if self.closing:
             self.close()
         else:

@@ -24,7 +24,18 @@ Au premier lancement, l'application reprend la configuration du dossier voisin `
 - En mesure, `Smoothing` fixe le nombre de lectures moyennees par le HP8970 a chaque frequence. L'assistant demande un facteur separe avant la calibration. Les deux valeurs sont memorisees. Les facteurs vont de 1 a 512 par puissances de deux. Les facteurs eleves allongent le temps de mesure.
 - `Display Smoothing` applique une moyenne glissante aux courbes selon un pourcentage de la bande RF balayee. A 0 %, l'affichage utilise les valeurs brutes. Le tableau et le CSV conservent les valeurs brutes a tous les reglages.
 - Sur HP8970A, `Upload & Verify` envoie la table puis compare les valeurs ENR utilisees par l'appareil aux frequences de la table. `Verify on Instrument` effectue la meme lecture sans envoyer la table. Le detail indique les valeurs attendues, lues, les ecarts et les points non lus. Cette lecture peut retourner une valeur interpolee par le HP8970. Sur HP8970B, le choix du slot est disponible et les sequences d'upload et verification restent a valider.
-- **ENR Calibration** conserve les campagnes NS REF/NS DUT, les CSV historiques, la saisie des mesures et l'export ou le transfert de l'ENR DUT renseigne. La V3 retire le pilotage HP8566B et l'ancienne formule de l'interface. L'annexe reste couverte par les tests de regression de lecture et de calcul historiques.
+
+## Calibration comparative ENR (V4.0.0)
+
+1. Dans **ENR Loader > ENR Table**, charger puis verifier la table NS REF sur le HP8970A. Sur le HP8970B, verifier manuellement la table active, car la relecture des slots n'est pas prise en charge.
+2. Dans **ENR Calibration**, copier cette table avec **Reference > Copy ENR Table as REF** ou charger son CSV. Regler le segment, la grille RF et les parametres dans **Setup**. La table REF doit couvrir les RF mesurees et la plage physique de calibration du recepteur. En Downconverter, confirmer l'OL fixe et le rejet de la frequence image.
+3. Lancer **Calibrate Receiver** avec NS REF directement sur le HP8970. Reconnecter NS REF au plan d'entree du montage pour **Measure REF**, puis y placer NS DUT pour **Measure DUT**. Ne pas changer le montage ni recalibrer entre les deux. **Check REF** mesure la derive apres le DUT.
+4. **Compute ENR DUT** applique `ENR_REF + (Gain_DUT - Gain_REF) + L_DUT - L_REF`. Les fichiers de pertes utilisent `Frequency;Unit;Loss_dB`. Les pertes sont interpolees en dB, sans extrapolation. Chaque segment a sa propre paire REF/DUT.
+5. **Export Campaign** ecrit un CSV et son JSON associe (metadata, lectures individuelles et statut). Conserver ensemble ces deux fichiers. **Export ENR DUT** et **Send to ENR Table** acceptent tous les points valides ou une selection explicite. Le transfert ne programme pas l'appareil.
+
+**Stop** conserve les lectures. La reprise requiert la meme session et la meme configuration. Apres redemarrage ou deconnexion, recalibrer avant toute reprise. Les mesures simulees peuvent etre archivees en campagne, pas exportees ou transferees en table ENR. Les campagnes historiques s'ouvrent en lecture seule jusqu'au choix explicite de la convention `Loss`.
+
+Les reglages de campagne sont independants de **NF / Gain** et sauvegardes sous `enr_calibration`. Les temperatures sont enregistrees, sans pilotage de la correction a froid. Le HP8566B reste hors perimetre. La procedure V4 a ete testee en simulation et avec des doubles GPIB; elle reste a valider sur banc.
 
 References HP-IB : [Manuel HP8970A, sections Operation et HP-IB](https://www.opweb.de/pdf/hewlett-packard--8970a--service-user--ID4960.pdf#page=134), [Manuel HP8970B](https://www.keysight.com/kr/ko/assets/9018-05289/user-manuals/9018-05289.pdf), [Manuel Prologix GPIB-Ethernet](https://prologix.biz/downloads/PrologixGpibEthernetManual.pdf).
 

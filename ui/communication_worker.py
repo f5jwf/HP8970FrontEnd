@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from threading import Event
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from config.settings_service import AppSettings
+from core.enr_campaign import acquire
 from core.measurement import MeasurementService
 from instrument.drivers import HP8970ADriver, HP8970BDriver
 from instrument.exceptions import TransportError
@@ -20,11 +23,13 @@ class CommunicationWorker(QObject):
     sweep_started = Signal(int)
     point = Signal(object, int)
     operation_status = Signal(str)
+    campaign_point = Signal(str, int, object, str)
 
     def __init__(self) -> None:
         super().__init__()
         self.transport = PrologixEthernetTransport()
         self.endpoint = None
+        self.campaign_session = None
         self.logger = logging.getLogger(__name__)
 
     @Slot(str, object, object, object)
@@ -58,6 +63,22 @@ class CommunicationWorker(QObject):
 
     def _execute(self, action: str, settings: AppSettings, payload, cancel: Event):
         self.logger.info("Operation: %s with %s", action, settings.device_type)
+        if action in {"Disconnect", "Upload ENR", "Verify ENR", "Calibrate receiver"} or (
+            action == "Sweep" and not payload[2]
+        ):
+            self.campaign_session = None
+        if action == "ENR Calibrate" and payload.settings.simulated:
+            return self._campaign_calibrated(payload) if not cancel.is_set() else None
+        if action == "ENR Acquire":
+            plan, calibration_id, phase, counts = payload
+            if self.campaign_session != (calibration_id, plan) or (
+                not plan.settings.simulated and not self.transport.connected
+            ):
+                self.campaign_session = None
+                raise TransportError("Campaign receiver session is no longer available. Recalibrate.")
+            if plan.settings.simulated:
+                offset = {"REF": 0.0, "DUT": -9.8, "REF2": 0.02}[phase]
+                return self._campaign_acquire(SimulatedHP8970(offset), payload, cancel)
         if action == "Disconnect":
             self.transport.disconnect()
             return "Disconnected"
@@ -81,6 +102,29 @@ class CommunicationWorker(QObject):
         self._connect(settings)
         driver_class = HP8970BDriver if settings.device_type == "HP8970B" else HP8970ADriver
         driver = driver_class(self.transport, settings.point_timeout_ms)
+        if action == "ENR Calibrate":
+            self.campaign_session = None
+            driver.enr_campaign = True
+            try:
+                if driver.calibrate_receiver(payload.receiver, payload.settings.cal_smoothing, cancel):
+                    return self._campaign_calibrated(payload, driver.last_status)
+            except Exception:
+                status = driver.last_status
+                if status is not None:
+                    self.logger.warning("ENR receiver calibration: status byte %d (0x%02X)", status, status)
+                raise
+            return None
+        if action == "ENR Acquire":
+            driver.enr_campaign = True
+            try:
+                return self._campaign_acquire(driver, payload, cancel)
+            finally:
+                if self.transport.connected:
+                    try:
+                        driver.finish_measurement()
+                    except TransportError:
+                        self.campaign_session = None
+                        raise
         if action == "Connect":
             return "Prologix connected"
         if action == "Test HP8970":
@@ -122,3 +166,22 @@ class CommunicationWorker(QObject):
                 if self.transport.connected:
                     driver.finish_measurement()
         raise ValueError(f"Unknown operation: {action}")
+
+    def _campaign_calibrated(self, plan, status=None):
+        token = str(uuid4())
+        self.campaign_session = (token, plan)
+        return {
+            "id": token, "date": datetime.now().astimezone().isoformat(),
+            "model": plan.model, "reference_hash": plan.reference.fingerprint,
+            "range_hz": [plan.receiver.start_hz, plan.receiver.stop_hz, plan.receiver.step_hz],
+            "status_byte": status,
+        }
+
+    def _campaign_acquire(self, driver, payload, cancel):
+        plan, _, phase, counts = payload
+        try:
+            return acquire(driver, plan, phase, counts, cancel,
+                           lambda index, sample, error: self.campaign_point.emit(phase, index, sample, error))
+        except Exception:
+            self.campaign_session = None
+            raise

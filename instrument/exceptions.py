@@ -12,3 +12,7 @@ class MeasurementTimeout(TimeoutError):
 
 class InstrumentNotCalibrated(RuntimeError):
     pass
+
+
+class InstrumentStatusError(RuntimeError):
+    pass

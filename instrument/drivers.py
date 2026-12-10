@@ -10,7 +10,10 @@ from typing import Any
 from core.calibration import SweptIFSettings
 from core.measurement import MHZ, SMOOTHING_FACTORS, MeasurementConfig, MeasurementPoint
 from core.models import ENRTable
-from instrument.exceptions import InstrumentNotCalibrated, InstrumentProtocolNotImplementedError, MeasurementTimeout, TransportError
+from instrument.exceptions import (
+    InstrumentNotCalibrated, InstrumentProtocolNotImplementedError, InstrumentStatusError,
+    MeasurementTimeout, TransportError,
+)
 from instrument.prologix_transport import PrologixEthernetTransport
 
 
@@ -37,6 +40,8 @@ class HP8970BaseDriver:
         self.transport = transport
         self.point_timeout_ms = point_timeout_ms
         self.smoothing = 1
+        self.last_status: int | None = None
+        self.enr_campaign = False
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def identify(self) -> dict[str, Any]:
@@ -106,19 +111,26 @@ class HP8970BaseDriver:
 
     def read_gain_nf(self, point: MeasurementPoint, cancel: Event) -> tuple[float, float]:
         # Clear the status from the preceding point before requesting a fresh reading.
+        self.last_status = None
         status = int(self.transport.query("++spoll"))
+        self.last_status = status
         if status & 4:
             raise ValueError("HP8970 rejected the measurement configuration.")
+        if self.enr_campaign and status & 32:
+            raise InstrumentStatusError(f"{self.device_type} instrument error. Check the display for its E-code.")
         if cancel.is_set():
             raise ValueError("Measurement stopped.")
         self.transport.write("T2")
         deadline = time.monotonic() + self._point_timeout_seconds()
         while not cancel.is_set() and time.monotonic() < deadline:
             status = int(self.transport.query("++spoll"))
+            self.last_status = status
             if status & 4:
                 raise ValueError("HP8970 reported an HP-IB command error.")
             if status & 1:
                 return self._parse_measurement(self.transport.read_instrument(), point)
+            if self.enr_campaign and status & 32:
+                raise InstrumentStatusError(f"{self.device_type} instrument error. Check the display for its E-code.")
             cancel.wait(0.05)
         if cancel.is_set():
             raise ValueError("Measurement stopped.")
@@ -132,6 +144,14 @@ class HP8970BaseDriver:
         return max(configured, 1 + 0.4 * self.smoothing)
 
     def _parse_measurement(self, response: str, point: MeasurementPoint) -> tuple[float, float]:
+        if self.enr_campaign and "," not in response:
+            try:
+                encoded = float(response)
+            except ValueError:
+                pass
+            else:
+                if 90_000 * MHZ < encoded <= 90_999 * MHZ and encoded % MHZ == 0:
+                    self._raise_instrument_code(int(encoded / MHZ) - 90000)
         try:
             frequency, gain, nf = map(float, response.split(","))
         except ValueError as exc:
@@ -139,19 +159,23 @@ class HP8970BaseDriver:
         if not all(math.isfinite(value) for value in (frequency, gain, nf)):
             raise ValueError("Non-finite HP8970 reading.")
         if 90_000 * MHZ < nf <= 90_999 * MHZ and nf % MHZ == 0:
-            code = int(nf / MHZ) - 90000
-            if code == 20:
-                raise InstrumentNotCalibrated(
-                    "HP8970 E20: no receiver calibration for corrected Gain/NF. "
-                    "Connect the noise source directly to the HP8970 and run Calibrate."
-                )
-            raise ValueError(f"HP8970 error E{code:02d}")
+            self._raise_instrument_code(int(nf / MHZ) - 90000)
         if abs(gain) >= 1e5 or abs(nf) >= 1e5:
             raise ValueError("HP8970 corrected Gain/NF is unavailable.")
         self.logger.info("HP8970 readback input=%s Hz; gain=%s dB; NF=%s dB", frequency, gain, nf)
         if frequency != point.if_hz:
             raise ValueError(f"HP8970 returned {frequency / MHZ:g} MHz; expected {point.if_hz / MHZ:g} MHz.")
         return gain, nf
+
+    def _raise_instrument_code(self, code: int) -> None:
+        if code == 20:
+            raise InstrumentNotCalibrated(
+                "HP8970 E20: no receiver calibration for corrected Gain/NF. "
+                "Connect the noise source directly to the HP8970 and run Calibrate."
+            )
+        if self.enr_campaign and code == 27:
+            raise InstrumentStatusError("HP8970 E27: receiver calibration warning. Check the calibration setup.")
+        raise ValueError(f"HP8970 error E{code:02d}")
 
     def prepare_receiver_calibration(self, config: MeasurementConfig, smoothing: int) -> None:
         # Leave corrected measurement before selecting the calibration mode.
@@ -169,6 +193,7 @@ class HP8970BaseDriver:
             self.prepare_receiver_calibration(config, smoothing)
             self.transport.write("Q2Q3Q6")
             status = int(self.transport.query("++spoll"))
+            self.last_status = status
             if status & 4:
                 raise ValueError("HP8970 rejected the receiver calibration settings.")
             if cancel.is_set():
@@ -179,9 +204,11 @@ class HP8970BaseDriver:
             deadline = time.monotonic() + 60 + 3 * points * (1 + 0.4 * smoothing)
             while not cancel.is_set() and time.monotonic() < deadline:
                 status = int(self.transport.query("++spoll"))
+                self.last_status = status
                 if status & (4 | 32):
                     raise ValueError(
-                        f"{self.device_type} calibration error (GPIB status byte {status}, "
+                        f"{self.device_type} calibration error (GPIB status byte {status}"
+                        f"{f' / 0x{status:02X}' if self.enr_campaign else ''}, "
                         f"{config.mode}, {config.start_hz / MHZ:g} to {config.stop_hz / MHZ:g} MHz, smoothing {smoothing}). "
                         "Check the instrument display for its E-code."
                     )

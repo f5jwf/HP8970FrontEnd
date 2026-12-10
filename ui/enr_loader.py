@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from core.calibration import CALIBRATION_HEADERS, CalibrationCSVService, CalibrationService, CalibrationTable
 from core.csv_service import CSVService
 from core.models import ENRTable
+from ui.enr_campaign_widget import ENRCampaignWidget
 
 
 class EditableTable(QTableWidget):
@@ -64,27 +64,8 @@ class ENRLoaderWidget(QTabWidget):
             ],
         ]), "ENR Table")
         self.widget(0).layout().addWidget(self.transfer_status)
-        self.calibration = self._table(CALIBRATION_HEADERS)
-        self.campaign_label = QLabel("NS REF")
-        self.addTab(self._page(self.calibration, [
-            [
-                self._button("Default Frequencies", self._default_calibration),
-                self._button("Add Row", lambda: self._add(self.calibration, "MHz")),
-                self._button("Remove Row", lambda: self._remove(self.calibration)),
-                self._button("Load Campaign", self._load_campaign),
-                self._button("Save Campaign", self._save_campaign),
-            ],
-            [
-                self._button("Load REF ENR CSV", self._load_ref),
-                self._button("Use ENR Table as REF", self._ref_from_table),
-                self._button("NS REF...", lambda: self._guide("REF")),
-                self._button("NS DUT...", lambda: self._guide("DUT")),
-                self.campaign_label,
-                self._button("Export ENR DUT", self._export_dut),
-                self._button("Send to ENR Table", self._send_dut),
-            ],
-        ]), "ENR Calibration")
-        self._default_calibration(initial=True)
+        self.campaign = ENRCampaignWidget(self)
+        self.addTab(self.campaign, "ENR Calibration")
         self.update_model()
         self._new(initial=True)
         if settings.last_csv_path and Path(settings.last_csv_path).is_file():
@@ -145,6 +126,7 @@ class ENRLoaderWidget(QTabWidget):
 
     def set_busy(self, busy: bool) -> None:
         self.busy = busy
+        self.campaign.set_busy(busy)
         self.validate()
 
     def validate(self, show: bool = False) -> bool:
@@ -242,104 +224,10 @@ class ENRLoaderWidget(QTabWidget):
         self.message.emit(f"Saved {Path(path).name}")
 
     def _instrument(self, action: str) -> None:
+        if self.busy:
+            return
         table = self._attempt(self._current_table)
         if table is None:
             return
         slot = self.slot.value() if self.settings.device_type == "HP8970B" else None
         self.instrument_requested.emit(action, (table, slot))
-
-    def _default_calibration(self, initial: bool = False) -> None:
-        if not initial and self.calibration.rowCount() and QMessageBox.question(
-            self, "ENR Calibration", "Replace the current campaign with default frequencies?"
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        rows = CalibrationTable.default().to_rows()
-        if initial and self.settings.calibration_frequency_list:
-            rows = [
-                {"Frequency": value, "Unit": self.settings.calibration_frequency_unit}
-                for value in self.settings.calibration_frequency_list
-            ]
-        if initial and self.settings.calibration_rows is not None:
-            rows = self.settings.calibration_rows
-        elif initial and self.settings.last_calibration_csv_path and Path(self.settings.last_calibration_csv_path).is_file():
-            try:
-                rows = CalibrationCSVService.load_table(self.settings.last_calibration_csv_path).to_rows()
-            except (OSError, ValueError):
-                logging.getLogger(__name__).exception("Could not reopen the ENR campaign")
-        self._fill(self.calibration, CALIBRATION_HEADERS, rows)
-
-    def _campaign(self) -> CalibrationTable:
-        return CalibrationTable.from_rows(
-            self.campaign_rows(), self.settings.calibration_loss_db,
-        )
-
-    def campaign_rows(self) -> list[dict]:
-        return self._rows(self.calibration, CALIBRATION_HEADERS)
-
-    def _load_campaign(self) -> None:
-        path = self._file("Load Campaign", False, self.settings.last_calibration_csv_path)
-        if path:
-            table = self._attempt(lambda: CalibrationCSVService.load_table(path))
-            if table is not None:
-                self._fill(self.calibration, CALIBRATION_HEADERS, table.to_rows())
-                self.settings.last_calibration_csv_path = path
-
-    def _save_campaign(self) -> None:
-        table = self._attempt(self._campaign)
-        if table is None:
-            return
-        path = self._file("Save Campaign", True, self.settings.last_calibration_csv_path)
-        if path:
-            self._attempt(lambda: self._write_campaign(path, table))
-
-    def _write_campaign(self, path: str, table: CalibrationTable) -> None:
-        CalibrationCSVService.save_table(path, table, self.settings.csv_delimiter)
-        self.settings.last_calibration_csv_path = path
-        self.message.emit(f"Saved {Path(path).name}")
-
-    def _apply_ref(self, table: ENRTable) -> None:
-        campaign = self._campaign()
-        by_frequency = {round(point.frequency_hz): point.enr_db for point in table.points}
-        for point in campaign.points:
-            point.enr_ref_db = by_frequency.get(round(point.frequency_hz))
-        self._fill(self.calibration, CALIBRATION_HEADERS, campaign.to_rows())
-        count = sum(point.enr_ref_db is not None for point in campaign.points)
-        self.message.emit(f"REF ENR matched {count}/{len(campaign.points)} frequencies")
-
-    def _load_ref(self) -> None:
-        path = self._file("Load REF ENR", False, self.settings.last_csv_path)
-        if path:
-            self._attempt(lambda: self._apply_ref(ENRTable.from_csv(path)))
-
-    def _ref_from_table(self) -> None:
-        self._attempt(lambda: self._apply_ref(self._current_table()))
-
-    def _guide(self, source: str) -> None:
-        self.campaign_label.setText(f"NS {source}")
-        column = CALIBRATION_HEADERS.index(f"Gain_NS_{source}_dB")
-        if self.calibration.rowCount():
-            self.calibration.setCurrentCell(0, column)
-        QMessageBox.information(
-            self, f"NS {source}",
-            f"Connect NS {source} and enter the measured gain in the selected column. "
-            "The historical swept-IF sequence requires an external RF selector and bench validation.",
-        )
-
-    def _dut(self) -> ENRTable:
-        table = CalibrationService().to_enr_table(self._campaign(), self.settings.enr_dut_round_digits)
-        if not table.points:
-            raise ValueError("Enter or import ENR DUT values before exporting.")
-        return ENRTable.from_rows(table.to_rows())
-
-    def _export_dut(self) -> None:
-        table = self._attempt(self._dut)
-        if table is not None:
-            path = self._file("Export ENR DUT", True, "enr_dut.csv")
-            if path:
-                self._attempt(lambda: table.to_csv(path, self.settings.csv_delimiter))
-
-    def _send_dut(self) -> None:
-        table = self._attempt(self._dut)
-        if table is not None and self._confirm_replace():
-            self._show_enr(table, "NS DUT")
-            self.setCurrentIndex(0)
