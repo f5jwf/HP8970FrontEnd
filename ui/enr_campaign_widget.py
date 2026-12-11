@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
@@ -20,6 +21,7 @@ from core.enr_campaign import (
 from core.measurement import MAX_POINTS, MHZ, SMOOTHING_FACTORS
 from core.models import ENRTable
 from instrument.drivers import HP8970ADriver
+from ui.styles import GREEN_BUTTON_HIGHLIGHT
 
 
 LOG = logging.getLogger(__name__)
@@ -37,16 +39,6 @@ LABELS = {
 GRID = ("Frequency", "FI_MHz", "ENR_REF_dB", "Gain_NS_REF_dB", "Gain_NS_DUT_dB",
         "Delta_Gain_dB", "Loss_REF_dB", "Loss_DUT_dB", "ENR_DUT_dB", "ENR_Nominal_dB",
         "Delta_Nominal_dB", "Status")
-WORKFLOW_HIGHLIGHT = """
-QPushButton, QPushButton:disabled {
-    background-color: #e3f2e6;
-    color: #233e2b;
-    border: 1px solid #8dac93;
-    border-radius: 4px;
-    padding: 3px 8px;
-}
-QPushButton:hover { background-color: #d3eada; }
-"""
 
 
 def combo(values, current):
@@ -213,6 +205,10 @@ class ENRCampaignWidget(QWidget):
         self.table = QTableWidget(0, len(GRID))
         self.table.setHorizontalHeaderLabels([LABELS.get(name, name) for name in GRID])
         self.table.setAlternatingRowColors(True)
+        palette = self.table.palette()
+        for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            palette.setBrush(QPalette.ColorGroup.Inactive, role, palette.brush(QPalette.ColorGroup.Active, role))
+        self.table.setPalette(palette)
         self.table.horizontalHeader().setStretchLastSection(True)
         for index, name in enumerate(GRID):
             self.table.setColumnWidth(index, 136 if name == "Status" else 84)
@@ -318,7 +314,7 @@ class ENRCampaignWidget(QWidget):
         steps = {"Calibrate": self.calibrate_button, **self.phase_buttons, "Compute": self.compute_button}
         step = self.workflow_step()
         for key, button in steps.items():
-            button.setStyleSheet(WORKFLOW_HIGHLIGHT if key == step else "")
+            button.setStyleSheet(GREEN_BUTTON_HIGHLIGHT if key == step else "")
 
     def workflow_step(self):
         if self.active_phase:

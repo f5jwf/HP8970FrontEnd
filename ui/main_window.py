@@ -17,6 +17,7 @@ from ui.enr_loader import ENRLoaderWidget
 from ui.instrument_config import InstrumentConfigDialog
 from ui.logging_panel import LogDockWidget
 from ui.measurement_widget import NFGainWidget
+from ui.styles import GREEN_BUTTON_HIGHLIGHT
 from version import VERSION
 
 
@@ -409,6 +410,7 @@ class MainWindow(QMainWindow):
     def _calibration_label(self) -> None:
         data = self.settings.receiver_calibration
         if not data:
+            self.measurement.calibrate.setStyleSheet("")
             self.measurement.calibration.setText("Receiver calibration: Not calibrated (no session record)")
             return
         config = self.measurement._config()
@@ -418,13 +420,17 @@ class MainWindow(QMainWindow):
             and data["range"] == [config.start_hz, config.stop_hz, config.step_hz]
             and data.get("address") == self._calibration_address()
             and data.get("mode") == config.mode
-            and (config.mode == "Direct" or data.get("sideband") == config.sideband)
+            and (config.mode == "Direct" or (
+                data.get("sideband") == config.sideband and data.get("lo_hz") == config.lo_hz
+            ))
         )
         start, stop, step = (value / MHZ for value in data["range"])
         smoothing = data.get("smoothing")
         smoothing_detail = f" | Smoothing {smoothing}" if smoothing is not None else ""
         warning = " | Configuration differs" if not compatible else ""
-        status = "Valid" if self.calibrated_here and compatible else "Unknown"
+        valid = self.calibrated_here and compatible and not self.measurement.simulation.isChecked()
+        status = "Valid" if valid else "Unknown"
+        self.measurement.calibrate.setStyleSheet(GREEN_BUTTON_HIGHLIGHT if valid else "")
         self.measurement.calibration.setText(
             f"Receiver calibration: {status} | {data['date']} | {data['model']} | {data['source']} | "
             f"{start:g} to {stop:g} MHz, step {step:g} MHz{smoothing_detail}{warning}"
@@ -462,6 +468,7 @@ class MainWindow(QMainWindow):
                     "source": self.enr.campaign.data.metadata.get("reference_source") or "Campaign REF",
                     "range": result["range_hz"], "address": self._calibration_address(), "mode": config.mode,
                     "sideband": config.sideband if config.mode == "Downconverter" else None,
+                    "lo_hz": config.lo_hz if config.mode == "Downconverter" else None,
                     "smoothing": self.enr_plan.settings.cal_smoothing,
                 }
                 self._calibration_label()
@@ -592,6 +599,7 @@ class MainWindow(QMainWindow):
             "address": self._calibration_address(),
             "mode": config.mode,
             "sideband": config.sideband if config.mode == "Downconverter" else None,
+            "lo_hz": config.lo_hz if config.mode == "Downconverter" else None,
             "smoothing": self.settings.receiver_calibration_smoothing,
         }
         self.calibrated_here = True
@@ -619,6 +627,9 @@ class MainWindow(QMainWindow):
             self.enr.transfer_status.setText(f"{operation} failed: {message}")
         if operation == "Sweep":
             self.measurement.finish(self.cancel.is_set())
+            if "HP8970 E20:" in message:
+                self.calibrated_here = False
+                self._calibration_label()
         if operation in {"ENR Calibrate", "ENR Acquire"}:
             if operation == "ENR Calibrate":
                 self.enr.campaign.calibration_done(None)

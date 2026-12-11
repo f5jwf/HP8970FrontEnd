@@ -4,12 +4,15 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QPushButton
+from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtGui import QPalette
 
 from config.settings_service import AppSettings, SettingsService
 from core.models import ENRPoint, ENRTable
 from ui.main_window import MainWindow
 from ui.measurement_plot import smooth_trace
+from ui.styles import GREEN_BUTTON_HIGHLIGHT
 from version import VERSION
 
 
@@ -21,6 +24,67 @@ def until(app, condition, timeout=5):
             return
         time.sleep(0.01)
     raise AssertionError("Timed out waiting for Qt")
+
+
+def test_campaign_remove_selection_remains_visible_without_focus(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(SettingsService(tmp_path / "settings.json"), AppSettings())
+    campaign = window.enr.campaign
+    try:
+        window.tabs.setCurrentWidget(window.enr)
+        window.enr.setCurrentWidget(campaign)
+        window.show()
+        table = campaign.table
+        model = table.selectionModel()
+        flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+        original = [point.rf_hz for point in campaign.data.points]
+        for row in (1, 3):
+            model.select(table.model().index(row, 0), flags)
+        button = next(b for b in campaign.findChildren(QPushButton) if b.text() == "Frequencies")
+        button.setFocus()
+        app.processEvents()
+        for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            palette = table.palette()
+            assert palette.brush(QPalette.ColorGroup.Inactive, role) == palette.brush(QPalette.ColorGroup.Active, role)
+        assert {index.row() for index in model.selectedRows()} == {1, 3}
+        next(action for action in button.menu().actions() if action.text() == "Remove Selected Frequencies").trigger()
+        assert [point.rf_hz for point in campaign.data.points] == [f for i, f in enumerate(original) if i not in (1, 3)]
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
+
+
+def test_nf_calibrate_highlight_follows_current_calibration(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    service = SettingsService(tmp_path / "settings.json")
+    window = MainWindow(service, AppSettings())
+    view = window.measurement
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    try:
+        assert not view.calibrate.styleSheet()
+        view.mode.setCurrentText("Downconverter")
+        window.calibration_config = view.config()
+        window._finish_calibration(True)
+        assert "Valid" in view.calibration.text()
+        assert view.calibrate.styleSheet() == GREEN_BUTTON_HIGHLIGHT
+        lo = view.lo.value()
+        view.lo.setValue(lo + 1)
+        assert not view.calibrate.styleSheet()
+        view.lo.setValue(lo)
+        assert view.calibrate.styleSheet() == GREEN_BUTTON_HIGHLIGHT
+        view.simulation.setChecked(True)
+        assert not view.calibrate.styleSheet()
+        view.simulation.setChecked(False)
+        assert view.calibrate.styleSheet() == GREEN_BUTTON_HIGHLIGHT
+        window._failed("Sweep", "HP8970 E20: no receiver calibration")
+        assert not view.calibrate.styleSheet()
+        window._finish_calibration(True)
+        window._set_connection(False)
+        assert not view.calibrate.styleSheet()
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
 
 
 def test_frontend_workflow_and_persistence(tmp_path, monkeypatch):
