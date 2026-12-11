@@ -28,6 +28,9 @@ class StubTransport:
     def write(self, cmd: str) -> None:
         self.writes.append(cmd)
 
+    def read_instrument(self) -> str:
+        return self.query_values[self.writes[-1]]
+
     def set_timeout(self, timeout_ms: int) -> None:
         self.timeout_ms = timeout_ms
 
@@ -74,8 +77,13 @@ def test_hp8970a_upload_rejects_frequency_outside_supported_range() -> None:
         driver.upload_enr_table(table)
 
 
-def test_hp8970a_verify_reads_back_points_within_tolerance(monkeypatch) -> None:
+@pytest.fixture
+def verify_delays(monkeypatch):
     monkeypatch.setattr(HP8970ADriver, "VERIFY_SETTLE_DELAY_S", 0)
+    monkeypatch.setattr(HP8970ADriver, "VERIFY_FIRST_POINT_DELAY_S", 0)
+
+
+def test_hp8970a_verify_reads_back_points_within_tolerance(verify_delays) -> None:
     transport = StubTransport()
     transport.query_values = {
         "FR10MZSE": "+00545E-02,+90000E+06,+90026E+06",
@@ -94,12 +102,11 @@ def test_hp8970a_verify_reads_back_points_within_tolerance(monkeypatch) -> None:
     assert result["verified_points"] == 2
     assert result["matches"] == 2
     assert result["mismatches"] == []
-    assert transport.writes == ["PRH1E1S0", "FR", "++loc"]
+    assert transport.writes == ["PRH1E1S0", "FR10MZSE", "FR", "++loc"]
     assert result["error"] == ""
 
 
-def test_hp8970a_verify_preserves_first_timeout_and_partial_results(monkeypatch) -> None:
-    monkeypatch.setattr(HP8970ADriver, "VERIFY_SETTLE_DELAY_S", 0)
+def test_hp8970a_verify_preserves_first_timeout_and_partial_results(verify_delays) -> None:
 
     class TimeoutTransport(StubTransport):
         def query(self, cmd: str) -> str:
@@ -118,17 +125,18 @@ def test_hp8970a_verify_preserves_first_timeout_and_partial_results(monkeypatch)
     assert result["verified_points"] == result["matches"] == 1
     assert result["error"] == "100 MHz: Read timeout from Prologix transport."
     assert result["retryable"]
-    assert transport.writes == ["PRH1E1S0"]
+    assert transport.writes == ["PRH1E1S0", "FR10MZSE"]
     assert transport.timeout_ms == 100
 
 
 def test_verify_rejects_normal_measurement_response():
     with pytest.raises(ValueError, match="Unexpected HP8970A ENR readback"):
         HP8970ADriver._parse_enr_readback_response("+00010E+06,+00001E-02,+00001E-02")
+    with pytest.raises(ValueError, match="Unexpected HP8970A ENR readback"):
+        HP8970ADriver._parse_enr_readback_response("15.46,0.12,0.69")
 
 
-def test_readback_detects_small_change_in_a_new_enr_table(monkeypatch):
-    monkeypatch.setattr(HP8970ADriver, "VERIFY_SETTLE_DELAY_S", 0)
+def test_readback_detects_small_change_in_a_new_enr_table(verify_delays):
     transport = StubTransport()
     transport.query_values = {"FR10MZSE": "+00545E-02,+90000E+06,+90026E+06"}
     result = HP8970ADriver(transport).verify_enr_table(ENRTable([ENRPoint(10, "MHz", 5.51)]))

@@ -282,6 +282,8 @@ class HP8970BaseDriver:
 class HP8970ADriver(HP8970BaseDriver):
     device_type = "HP8970A"
     VERIFY_SETTLE_DELAY_S = 2.5
+    VERIFY_FIRST_POINT_DELAY_S = 2.5
+    VERIFY_SOCKET_TIMEOUT_MS = 5000
 
     def upload_enr_table(self, enr_table: ENRTable, slot: int | None = None) -> None:
         self._validate_table(enr_table)
@@ -310,7 +312,9 @@ class HP8970ADriver(HP8970BaseDriver):
             len(enr_table.points),
         )
         original_timeout_ms = self.transport.timeout_ms
-        verify_timeout_ms = max(original_timeout_ms, 3000)
+        # Prologix caps the GPIB read timeout at 3 s. Leave independent TCP headroom
+        # for the controller to finish processing the pending instrument command.
+        verify_timeout_ms = max(original_timeout_ms, self.VERIFY_SOCKET_TIMEOUT_MS)
         verification_points: list[VerificationPoint] = []
         error = ""
         retryable = False
@@ -320,10 +324,17 @@ class HP8970ADriver(HP8970BaseDriver):
                 self.transport.set_timeout(verify_timeout_ms)
             self.transport.write("PRH1E1S0")
             time.sleep(self.VERIFY_SETTLE_DELAY_S)
-            for point in enr_table.points:
+            for index, point in enumerate(enr_table.points):
                 frequency_mhz = self._frequency_to_mhz(point.frequency, point.unit)
                 location = f"{frequency_mhz} MHz"
-                response = self.transport.query(f"FR{frequency_mhz}MZSE")
+                command = f"FR{frequency_mhz}MZSE"
+                if index == 0:
+                    # Let initial tuning start before the adapter starts its GPIB read timer.
+                    self.transport.write(command)
+                    time.sleep(self.VERIFY_FIRST_POINT_DELAY_S)
+                    response = self.transport.read_instrument()
+                else:
+                    response = self.transport.query(command)
                 measured_enr = self._parse_enr_readback_response(response)
                 expected = float(f"{point.enr_db:.2f}")
                 delta_db = round(measured_enr - expected, 6)
@@ -369,8 +380,9 @@ class HP8970ADriver(HP8970BaseDriver):
     @staticmethod
     def _parse_enr_readback_response(response: str) -> float:
         try:
-            enr, _, _ = map(float, response.split(","))
-            if math.isfinite(enr) and -6 <= enr <= 17:
+            enr, gain_display, nf_display = map(float, response.split(","))
+            # SE shows ENR in the left field and blanks the gain display.
+            if -6 <= enr <= 17 and gain_display == 90_000 * MHZ and math.isfinite(nf_display):
                 return enr
         except ValueError:
             pass

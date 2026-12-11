@@ -513,7 +513,7 @@ class MainWindow(QMainWindow):
         report.setText(f"{self.pending_enr_name} on {self.settings.device_type} (GPIB {self.settings.gpib_address})")
         message = f"{read}/{expected} points read. {matches}/{expected} match within ±{result['tolerance_db']:g} dB."
         if operation == "Upload ENR" and not passed:
-            message += "\nUpload sent. Check the readback before using the table."
+            message += "\nUpload sent, but not verified. Use Verify on Instrument to retry without resending the table."
         if result["error"]:
             message += f"\n{result['error']}"
         report.setInformativeText(message)

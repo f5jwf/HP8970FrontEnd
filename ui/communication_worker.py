@@ -141,7 +141,8 @@ class CommunicationWorker(QObject):
             table, slot = payload
             if action == "Upload ENR":
                 driver.upload_enr_table(table, slot)
-            self.operation_status.emit(f"Reading ENR back from {settings.device_type} ({len(table.points)} points)...")
+            phase = "ENR upload sent. " if action == "Upload ENR" else ""
+            self.operation_status.emit(f"{phase}Reading {len(table.points)} ENR points from {settings.device_type}...")
             result = driver.verify_enr_table(table, slot)
             if result["retryable"] and not cancel.is_set():
                 self.operation_status.emit("ENR readback interrupted. Reconnecting and retrying once...")
