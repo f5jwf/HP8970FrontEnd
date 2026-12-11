@@ -284,6 +284,8 @@ def test_simulated_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     window.tabs.setCurrentWidget(window.enr)
     window.enr.setCurrentWidget(widget)
     monkeypatch.setattr(widget, "ask", lambda message: True)
+    reports = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, body: reports.append((title, body)))
     window.show()
     try:
         assert not widget.phase_buttons["DUT"].isEnabled()
@@ -303,11 +305,18 @@ def test_simulated_frontend_workflow_and_persistence(tmp_path, monkeypatch):
         widget.stop_button.click()
         until(app, lambda: window.active is None)
         assert widget.session and not widget.phase_buttons["DUT"].isEnabled()
+        assert not reports
+        assert "stopped" in window.statusBar().currentMessage()
         for phase in ("REF", "DUT", "REF2"):
             assert widget.phase_buttons[phase].isEnabled()
             widget.phase_buttons[phase].click()
             assert window.active == "ENR Acquire"
             until(app, lambda: window.active is None)
+        assert [title for title, _ in reports] == ["Measure REF complete", "Measure DUT complete", "Check REF complete"]
+        assert all("2/2 valid points" in body and "SIMULATED" in body for _, body in reports)
+        assert "click Measure DUT" in reports[0][1]
+        assert "Compute ENR DUT" in reports[1][1]
+        assert "Differences / REF Drift" in reports[2][1]
         widget._compute_values()
         assert widget.data.points[0].enr_dut == pytest.approx(5.7)
         assert len(widget.data.points[0].readings["REF"]) == 2
@@ -350,6 +359,30 @@ def test_calibration_completion_dialog_reports_settings_and_ref_next(tmp_path, m
         title, body = dialog[0]
         assert title == "Receiver Calibration Complete"
         assert all(text in body for text in ("17.3 s", "0x42", "x4", "x64", "Measure REF"))
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
+
+
+def test_enr_completion_warns_for_invalid_points_and_ref_drift(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(SettingsService(tmp_path / "settings.json"), AppSettings())
+    campaign = window.enr.campaign.data
+    campaign.points = [
+        CampaignPoint(100 * MHZ, readings={"REF": [Reading(2, 1)], "DUT": [Reading(-8, 1)],
+                                           "REF2": [Reading(2.2, 1)]}),
+        CampaignPoint(200 * MHZ, readings={"REF": [Reading(2, 1)], "REF2": [Reading(2, 1)]},
+                      errors={"DUT": "Read timeout"}),
+    ]
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, body: warnings.append((title, body)))
+    try:
+        window._report_enr_acquisition("DUT", True)
+        window._report_enr_acquisition("REF2", True)
+        assert len(warnings) == 2
+        assert warnings[0][0] == "Measure DUT ended with invalid points"
+        assert "1/2 valid points" in warnings[0][1]
+        assert "2/2 valid points" in warnings[1][1] and "REF drift exceeded +/-0.1 dB" in warnings[1][1]
     finally:
         window.close()
         until(app, lambda: not window.thread.isRunning())

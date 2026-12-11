@@ -483,11 +483,8 @@ class MainWindow(QMainWindow):
         elif operation == "ENR Acquire":
             phase = self.enr.campaign.active_phase
             self.enr.campaign.phase_done(result)
-            prefix = f"ENR {phase}"
-            if result and phase == "REF2" and self.enr.campaign.data.drift_exceeded():
-                QMessageBox.warning(self, "ENR REF drift", "REF drift exceeds the threshold. Repeat the segment before export.")
-            self.statusBar().showMessage(f"{prefix}: {'complete' if result else 'stopped; acquired readings retained'}")
             self._save_campaign_state()
+            self._report_enr_acquisition(phase, result)
         elif operation in {"Upload ENR", "Verify ENR"}:
             self._show_enr_verification(operation, result)
         elif operation.startswith("Test"):
@@ -495,6 +492,41 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(str(result))
         else:
             self.statusBar().showMessage(str(result))
+
+    def _report_enr_acquisition(self, phase: str, completed: bool) -> None:
+        label = {"REF": "Measure REF", "DUT": "Measure DUT", "REF2": "Check REF"}[phase]
+        if not completed:
+            self.statusBar().showMessage(f"{label} stopped | Acquired readings retained")
+            return
+
+        campaign = self.enr.campaign.data
+        repeats = campaign.settings.repeats
+        valid = sum(
+            len(point.readings.get(phase, ())) == repeats and phase not in point.errors
+            for point in campaign.points
+        )
+        total = len(campaign.points)
+        drift = phase == "REF2" and campaign.drift_exceeded()
+        title = f"{label} complete" if valid == total else f"{label} ended with {'invalid points' if valid else 'no valid points'}"
+        self.statusBar().showMessage(f"{title} | {valid}/{total} valid points")
+        lines = [f"{valid}/{total} valid points with {repeats} reading(s) per point."]
+        if campaign.settings.simulated:
+            lines.insert(0, "SIMULATED")
+        if valid < total:
+            lines.append("Check the point statuses in the campaign grid before continuing.")
+        if drift:
+            lines.append(
+                f"REF drift exceeded +/-{campaign.settings.drift_limit:g} dB. "
+                "Review Differences / REF Drift and repeat the segment before export."
+            )
+        elif valid:
+            lines.append({
+                "REF": "Next: replace NS REF with NS DUT at the same input reference plane and click Measure DUT.",
+                "DUT": "Next: click Compute ENR DUT, or reconnect NS REF and run Check REF to check for drift.",
+                "REF2": "Next: review Differences / REF Drift, then click Compute ENR DUT.",
+            }[phase])
+        report = QMessageBox.warning if valid < total or drift else QMessageBox.information
+        report(self, title, "\n\n".join(lines))
 
     def _show_enr_verification(self, operation: str, result: dict) -> None:
         expected = result["expected_points"]
