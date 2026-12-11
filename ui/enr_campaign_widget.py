@@ -37,6 +37,16 @@ LABELS = {
 GRID = ("Frequency", "FI_MHz", "ENR_REF_dB", "Gain_NS_REF_dB", "Gain_NS_DUT_dB",
         "Delta_Gain_dB", "Loss_REF_dB", "Loss_DUT_dB", "ENR_DUT_dB", "ENR_Nominal_dB",
         "Delta_Nominal_dB", "Status")
+WORKFLOW_HIGHLIGHT = """
+QPushButton, QPushButton:disabled {
+    background-color: #e3f2e6;
+    color: #233e2b;
+    border: 1px solid #8dac93;
+    border-radius: 4px;
+    padding: 3px 8px;
+}
+QPushButton:hover { background-color: #d3eada; }
+"""
 
 
 def combo(values, current):
@@ -305,6 +315,25 @@ class ENRCampaignWidget(QWidget):
             previous = {"REF": None, "DUT": "REF", "REF2": "DUT"}[phase]
             button.setEnabled(not self.busy and bool(self.session) and not self.data.invalid and
                               (previous is None or previous in self.data.completed))
+        steps = {"Calibrate": self.calibrate_button, **self.phase_buttons, "Compute": self.compute_button}
+        step = self.workflow_step()
+        for key, button in steps.items():
+            button.setStyleSheet(WORKFLOW_HIGHLIGHT if key == step else "")
+
+    def workflow_step(self):
+        if self.active_phase:
+            return self.active_phase
+        camp = self.data
+        if camp.legacy:
+            return None
+        if self.session and not camp.invalid:
+            for phase in ("REF", "DUT"):
+                if phase not in camp.completed:
+                    return phase
+            if not any(point.enr_dut is not None for point in camp.points):
+                return "Compute"
+            return "REF2" if "REF2" not in camp.completed else None
+        return "Calibrate" if camp.invalid or not camp.calibration_id else None
 
     def refresh(self):
         camp = self.data
@@ -336,6 +365,11 @@ class ENRCampaignWidget(QWidget):
         extras = (" | SIMULATED" if config.simulated else "") + (" | REF drift exceeds threshold" if camp.drift_exceeded() else "")
         if camp.calibration_id and not self.session and not camp.invalid:
             extras += " | Archived session: recalibrate to acquire"
+        step = self.workflow_step()
+        if step:
+            label = {"Calibrate": "Calibrate Receiver", "REF": "Measure REF", "DUT": "Measure DUT",
+                     "REF2": "Check REF (optional)", "Compute": "Compute ENR DUT"}[step]
+            extras += f" | {'Current' if self.active_phase else 'Next'}: {label}"
         self.summary.setText(f"Segment {config.segment} | {mode} | {ref} | {state}{extras}")
         self._buttons()
 

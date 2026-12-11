@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from threading import Event
+from time import monotonic
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -105,9 +106,10 @@ class CommunicationWorker(QObject):
         if action == "ENR Calibrate":
             self.campaign_session = None
             driver.enr_campaign = True
+            started = monotonic()
             try:
                 if driver.calibrate_receiver(payload.receiver, payload.settings.cal_smoothing, cancel):
-                    return self._campaign_calibrated(payload, driver.last_status)
+                    return self._campaign_calibrated(payload, driver.last_status, monotonic() - started)
             except Exception:
                 status = driver.last_status
                 if status is not None:
@@ -168,7 +170,7 @@ class CommunicationWorker(QObject):
                     driver.finish_measurement()
         raise ValueError(f"Unknown operation: {action}")
 
-    def _campaign_calibrated(self, plan, status=None):
+    def _campaign_calibrated(self, plan, status=None, duration_s=None):
         token = str(uuid4())
         self.campaign_session = (token, plan)
         return {
@@ -176,6 +178,7 @@ class CommunicationWorker(QObject):
             "model": plan.model, "reference_hash": plan.reference.fingerprint,
             "range_hz": [plan.receiver.start_hz, plan.receiver.stop_hz, plan.receiver.step_hz],
             "status_byte": status,
+            "smoothing": plan.settings.cal_smoothing, "duration_s": duration_s,
         }
 
     def _campaign_acquire(self, driver, payload, cancel):

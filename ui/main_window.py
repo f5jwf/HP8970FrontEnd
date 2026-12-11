@@ -190,7 +190,10 @@ class MainWindow(QMainWindow):
         elif operation == "ENR Calibrate":
             self.progress.setRange(0, 0)
             self.progress.show()
-            self.statusBar().showMessage("ENR: calibrating receiver")
+            count = (payload.receiver.stop_hz - payload.receiver.start_hz) // payload.receiver.step_hz + 1
+            self.statusBar().showMessage(
+                f"ENR: calibrating receiver | {count} points | Arithmetic smoothing x{payload.settings.cal_smoothing}"
+            )
         else:
             self.statusBar().showMessage(operation)
         self.request.emit(operation, replace(self.settings), payload, self.cancel)
@@ -466,6 +469,17 @@ class MainWindow(QMainWindow):
                 self.enr_plan = None
             self.statusBar().showMessage("ENR receiver calibrated" if result else "ENR receiver calibration stopped")
             self._save_campaign_state()
+            if result and self.enr_plan and not self.enr_plan.settings.simulated:
+                status = result["status_byte"]
+                QMessageBox.information(
+                    self, "Receiver Calibration Complete",
+                    f"HP8970 confirmed calibration complete in {result['duration_s']:.1f} s "
+                    f"(status {status}, 0x{status:02X}).\n"
+                    f"Calibration smoothing programmed: x{result['smoothing']} (arithmetic). "
+                    f"Measurement smoothing restored: x{self.enr_plan.settings.smoothing}.\n\n"
+                    "Next: connect NS REF to the input reference plane of the complete setup and click Measure REF. "
+                    "Leave the source in place if it is already connected directly with no accessories.",
+                )
         elif operation == "ENR Acquire":
             phase = self.enr.campaign.active_phase
             self.enr.campaign.phase_done(result)

@@ -7,7 +7,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from config.settings_service import AppSettings, SettingsService
 from core.calibration import CalibrationTable
@@ -135,6 +135,7 @@ def test_mock_sequence_and_connection_invalidation(model, side):
     bus.statuses = [0, 2]
     record = worker._execute("ENR Calibrate", settings, plan, Event())
     assert record["status_byte"] == 2
+    assert record["smoothing"] == 4 and record["duration_s"] >= 0
     assert bus.commands.index("W0M1T0") < bus.commands.index("CA")
     assert "V1F2" in bus.commands[:bus.commands.index("CA")]
     for phase, gain in (("REF", 3.2), ("DUT", -6.6), ("REF2", 3.25)):
@@ -178,6 +179,40 @@ def test_e20_and_e27_stop_and_invalidate(code, error, response):
         worker._execute("ENR Acquire", settings, (plan, record["id"], "REF", (0, 0)), Event())
     assert worker.campaign_session is None
     assert len(results) == 1 and "33 (0x21)" in results[0][-1]
+
+
+def test_dut_pretrigger_status_from_bench_is_not_used_as_a_sample():
+    settings, worker, bus, plan = mock_receiver("HP8970A")
+    bus.statuses = [0, 66]
+    record = worker._execute("ENR Calibrate", settings, plan, Event())
+    bus.statuses = [97, 65, 0, 65]
+    bus.responses = [
+        "+00010E+06,+90000E+06,+90000E+06",
+        *(f"{point.if_hz},-8,2" for point in plan.points),
+    ]
+    results = []
+    worker.campaign_point.connect(lambda *args: results.append(args))
+    assert worker._execute("ENR Acquire", settings, (plan, record["id"], "DUT", (0, 0)), Event())
+    assert [sample.gain for _, _, sample, _ in results] == [-8, -8]
+    assert bus.commands.count("T2") == 2
+
+
+@pytest.mark.parametrize("statuses,frame,expected", [
+    ([97], "+90020E+06", "E20"),
+    ([97], "+90027E+06", "E27"),
+    ([65, 97], "1200000000,-8,+90000E+06", "No E-code was available"),
+    ([65, 96], None, "No E-code was available"),
+])
+def test_calibration_errors_and_fresh_unidentified_alarms_are_not_ignored(statuses, frame, expected):
+    settings, worker, bus, plan = mock_receiver("HP8970A")
+    bus.statuses = [0, 66]
+    record = worker._execute("ENR Calibrate", settings, plan, Event())
+    bus.statuses = statuses.copy()
+    bus.responses = [frame] if frame else []
+    with pytest.raises((InstrumentStatusError, InstrumentNotCalibrated), match=expected) as exc:
+        worker._execute("ENR Acquire", settings, (plan, record["id"], "DUT", (0, 0)), Event())
+    assert "DUT at RF 8300 MHz (IF 1200 MHz)" in str(exc.value)
+    assert worker.campaign_session is None
 
 
 def test_stop_resume_keeps_partial_repetitions():
@@ -252,11 +287,16 @@ def test_simulated_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     window.show()
     try:
         assert not widget.phase_buttons["DUT"].isEnabled()
+        assert widget.calibrate_button.styleSheet() and "Next: Calibrate Receiver" in widget.summary.text()
         widget.calibrate_button.click()
+        assert "Arithmetic smoothing x4" in window.statusBar().currentMessage()
         until(app, lambda: window.active is None)
         assert widget.session
+        assert widget.phase_buttons["REF"].styleSheet() and not widget.calibrate_button.styleSheet()
+        assert "Next: Measure REF" in widget.summary.text()
         widget.phase_buttons["REF"].click()
         assert window.active == "ENR Acquire"
+        assert "Current: Measure REF" in widget.summary.text()
         assert not window.enr.upload.isEnabled()
         assert not window._submit("Upload ENR", None)
         until(app, lambda: len(widget.data.points[0].readings.get("REF", ())) == 1)
@@ -288,3 +328,28 @@ def test_simulated_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     finally:
         reopened.close()
         until(app, lambda: not reopened.thread.isRunning())
+
+
+def test_calibration_completion_dialog_reports_settings_and_ref_next(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(SettingsService(tmp_path / "settings.json"), AppSettings())
+    widget = window.enr.campaign
+    widget.data.points = [CampaignPoint(100 * MHZ), CampaignPoint(200 * MHZ)]
+    widget._set_curve("reference", ENRTable([ENRPoint(100, "MHz", 15), ENRPoint(200, "MHz", 15)]), "Test REF")
+    window.enr_plan = widget.plan(window._calibration_address())
+    widget.prepare_calibration()
+    dialog = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, body: dialog.append((title, body)))
+    try:
+        window._finished("ENR Calibrate", {
+            "id": "test", "date": "2026-12-11", "range_hz": [100 * MHZ, 200 * MHZ, 100 * MHZ],
+            "status_byte": 66, "smoothing": 4, "duration_s": 17.3,
+        })
+        assert widget.phase_buttons["REF"].isEnabled()
+        assert widget.phase_buttons["REF"].styleSheet()
+        title, body = dialog[0]
+        assert title == "Receiver Calibration Complete"
+        assert all(text in body for text in ("17.3 s", "0x42", "x4", "x64", "Measure REF"))
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())

@@ -422,5 +422,8 @@ def acquire(driver, plan, phase, counts, cancel, on_result):
             LOG.warning("%s %s RF=%s FI=%s: %s", plan.settings.segment, phase, point.rf_hz, point.if_hz, detail)
             on_result(index, None, detail)
             if fatal:
-                raise
+                where = f"{phase} at RF {point.rf_hz / MHZ:g} MHz"
+                if point.lo_hz is not None:
+                    where += f" (IF {point.if_hz / MHZ:g} MHz)"
+                raise type(exc)(f"{where}: {detail}") from exc
     return not cancel.is_set()

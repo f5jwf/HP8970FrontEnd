@@ -116,8 +116,10 @@ class HP8970BaseDriver:
         self.last_status = status
         if status & 4:
             raise ValueError("HP8970 rejected the measurement configuration.")
+        if cancel.is_set():
+            raise ValueError("Measurement stopped.")
         if self.enr_campaign and status & 32:
-            raise InstrumentStatusError(f"{self.device_type} instrument error. Check the display for its E-code.")
+            self._inspect_pretrigger_status(status, point)
         if cancel.is_set():
             raise ValueError("Measurement stopped.")
         self.transport.write("T2")
@@ -128,13 +130,46 @@ class HP8970BaseDriver:
             if status & 4:
                 raise ValueError("HP8970 reported an HP-IB command error.")
             if status & 1:
-                return self._parse_measurement(self.transport.read_instrument(), point)
+                response = self.transport.read_instrument()
+                if self.enr_campaign and status & 32:
+                    self._check_measurement_error(response)
+                    raise self._unidentified_status_error(status)
+                return self._parse_measurement(response, point)
             if self.enr_campaign and status & 32:
-                raise InstrumentStatusError(f"{self.device_type} instrument error. Check the display for its E-code.")
+                raise self._unidentified_status_error(status)
             cancel.wait(0.05)
         if cancel.is_set():
             raise ValueError("Measurement stopped.")
         raise MeasurementTimeout("HP8970 data-ready timeout.")
+
+    def _inspect_pretrigger_status(self, status: int, point: MeasurementPoint) -> None:
+        # A pre-trigger SRQ can be left by continuous measurement during the source swap.
+        # Never use that frame as a sample; check it for fatal calibration errors.
+        self.logger.warning("%s before T2 at RF %.6f MHz: status byte %d (0x%02X)",
+                            self.device_type, point.rf_hz / MHZ, status, status)
+        if status & 1:
+            response = self.transport.read_instrument()
+            self._check_measurement_error(response, calibration_only=True)
+
+    def _unidentified_status_error(self, status: int) -> InstrumentStatusError:
+        return InstrumentStatusError(
+            f"{self.device_type} flagged an instrument error after T2 "
+            f"(status {status}, 0x{status:02X}). No E-code was available."
+        )
+
+    def _check_measurement_error(self, response: str, calibration_only: bool = False) -> None:
+        fields = response.split(",")
+        if len(fields) not in (1, 3):
+            return
+        try:
+            encoded = float(fields[-1])
+        except ValueError:
+            return
+        if 90_000 * MHZ < encoded <= 90_999 * MHZ and encoded % MHZ == 0:
+            code = int(encoded / MHZ) - 90000
+            self.logger.warning("%s reported E%02d (status byte %s)", self.device_type, code, self.last_status)
+            if not calibration_only or code in (20, 27):
+                self._raise_instrument_code(code)
 
     def _point_timeout_seconds(self) -> float:
         configured = self.point_timeout_ms / 1000
@@ -144,14 +179,8 @@ class HP8970BaseDriver:
         return max(configured, 1 + 0.4 * self.smoothing)
 
     def _parse_measurement(self, response: str, point: MeasurementPoint) -> tuple[float, float]:
-        if self.enr_campaign and "," not in response:
-            try:
-                encoded = float(response)
-            except ValueError:
-                pass
-            else:
-                if 90_000 * MHZ < encoded <= 90_999 * MHZ and encoded % MHZ == 0:
-                    self._raise_instrument_code(int(encoded / MHZ) - 90000)
+        if self.enr_campaign:
+            self._check_measurement_error(response)
         try:
             frequency, gain, nf = map(float, response.split(","))
         except ValueError as exc:
