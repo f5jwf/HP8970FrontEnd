@@ -256,7 +256,7 @@ class ENRCampaignWidget(QWidget):
 
     def _add_button(self, layout, label, action):
         button = QPushButton(label)
-        button.clicked.connect(action)
+        button.clicked.connect(lambda _checked=False: action())
         layout.addWidget(button)
         self.actions.append(button)
         return button

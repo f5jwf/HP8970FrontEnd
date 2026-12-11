@@ -252,18 +252,21 @@ def test_simulated_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     window.show()
     try:
         assert not widget.phase_buttons["DUT"].isEnabled()
-        window.calibrate_enr()
+        widget.calibrate_button.click()
         until(app, lambda: window.active is None)
         assert widget.session
-        window.acquire_enr("REF")
+        widget.phase_buttons["REF"].click()
+        assert window.active == "ENR Acquire"
         assert not window.enr.upload.isEnabled()
         assert not window._submit("Upload ENR", None)
         until(app, lambda: len(widget.data.points[0].readings.get("REF", ())) == 1)
-        window.stop()
+        widget.stop_button.click()
         until(app, lambda: window.active is None)
         assert widget.session and not widget.phase_buttons["DUT"].isEnabled()
         for phase in ("REF", "DUT", "REF2"):
-            window.acquire_enr(phase)
+            assert widget.phase_buttons[phase].isEnabled()
+            widget.phase_buttons[phase].click()
+            assert window.active == "ENR Acquire"
             until(app, lambda: window.active is None)
         widget._compute_values()
         assert widget.data.points[0].enr_dut == pytest.approx(5.7)
