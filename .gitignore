@@ -4,6 +4,7 @@ __pycache__/
 config/app_settings.json
 config/app_settings.tmp
 logs/
+/data/
 test_artifacts/
 dist/
 build/
