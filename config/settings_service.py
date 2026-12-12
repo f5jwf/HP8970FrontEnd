@@ -45,6 +45,7 @@ class AppSettings:
     receiver_calibration_smoothing: int = 4
     calibration_rows: list[dict] | None = None
     enr_calibration: dict = field(default_factory=dict)
+    nf_lineup: list[dict] = field(default_factory=list)
 
 
 class SettingsService:

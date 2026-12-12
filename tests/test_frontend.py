@@ -128,7 +128,7 @@ def test_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     view = window.measurement
     try:
         assert window.windowTitle().endswith(f"V{VERSION}")
-        assert [window.tabs.tabText(i) for i in range(2)] == ["NF / Gain", "ENR Loader"]
+        assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["NF / Gain", "ENR Loader", "NF LineUp"]
         assert [window.enr.tabText(i) for i in range(2)] == ["ENR Table", "ENR Calibration"]
         assert window.tabs.currentIndex() == 0
         view.smoothing.setCurrentText("16")
@@ -200,6 +200,37 @@ def test_display_smoothing_uses_bandwidth_and_preserves_gaps():
     np.testing.assert_equal(smooth_trace(x, raw, 0), raw)
     np.testing.assert_allclose(smooth_trace(x, raw, 40), [1.5, 2, 1.5, np.nan, 6, 8, 6])
     np.testing.assert_equal(raw, [3, 0, 3, np.nan, 12, 0, 12])
+
+
+def test_nf_lineup_updates_and_persists(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    service = SettingsService(tmp_path / "settings.json")
+    window = MainWindow(service, AppSettings())
+    lineup = window.nf_lineup
+    try:
+        assert len(lineup.stages) == 4
+        pad, amplifier, *_ = lineup.stages
+        pad.kind.setCurrentText("Attenuator")
+        pad.loss.setValue(3)
+        amplifier.kind.setCurrentText("Amplifier")
+        amplifier.gain.setValue(20)
+        amplifier.noise.setValue(1)
+        assert not pad.gain.isEnabled() and not amplifier.loss.isEnabled()
+        assert pad.cumulative_gain.text() == "-3.000"
+        assert lineup.total_gain.text() == "17.000 dB"
+        assert lineup.total_nf.text() == "4.000 dB"
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
+
+    reopened = MainWindow(service, service.load())
+    try:
+        assert reopened.nf_lineup.total_nf.text() == "4.000 dB"
+        reopened.nf_lineup.stages[0].kind.setCurrentText("Bypass")
+        assert reopened.nf_lineup.total_nf.text() == "1.000 dB"
+    finally:
+        reopened.close()
+        until(app, lambda: not reopened.thread.isRunning())
 
 
 def test_incomplete_upload_is_not_marked_as_working_enr(tmp_path, monkeypatch):

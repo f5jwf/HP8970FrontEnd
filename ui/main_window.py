@@ -17,6 +17,7 @@ from ui.enr_loader import ENRLoaderWidget
 from ui.instrument_config import InstrumentConfigDialog
 from ui.logging_panel import LogDockWidget
 from ui.measurement_widget import NFGainWidget
+from ui.nf_lineup_widget import NFLineUpWidget
 from ui.styles import GREEN_BUTTON_HIGHLIGHT
 from version import VERSION
 
@@ -55,8 +56,10 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.measurement = NFGainWidget(settings)
         self.enr = ENRLoaderWidget(settings)
+        self.nf_lineup = NFLineUpWidget(settings.nf_lineup)
         self.tabs.addTab(self.measurement, "NF / Gain")
         self.tabs.addTab(self.enr, "ENR Loader")
+        self.tabs.addTab(self.nf_lineup, "NF LineUp")
         layout.addWidget(self.tabs)
         self.setCentralWidget(central)
 
@@ -149,6 +152,7 @@ class MainWindow(QMainWindow):
         self.settings.enr_slot_default = self.enr.slot.value()
         self.settings.last_active_tab = self.enr.tabText(self.enr.currentIndex())
         self.settings.enr_calibration = self.enr.campaign.data.to_dict()
+        self.settings.nf_lineup = self.nf_lineup.persisted_stages()
         self.settings_service.save(self.settings)
 
     def configure(self) -> None:

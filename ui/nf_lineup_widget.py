@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QVBoxLayout, QWidget
+
+from core.nf_lineup import Stage, cascade
+
+
+TYPES = ("Bypass", "Amplifier", "Attenuator")
+
+
+@dataclass
+class StageControls:
+    kind: QComboBox
+    gain: QDoubleSpinBox
+    noise: QDoubleSpinBox
+    loss: QDoubleSpinBox
+    cumulative_gain: QLabel
+    cumulative_nf: QLabel
+
+    def stage(self) -> Stage:
+        if self.kind.currentText() == "Attenuator":
+            return Stage.attenuator(self.loss.value())
+        if self.kind.currentText() == "Amplifier":
+            return Stage(self.gain.value(), self.noise.value())
+        return Stage(0, 0)
+
+
+class NFLineUpWidget(QWidget):
+    def __init__(self, saved: list[dict]) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(9)
+        headings = ("Stage", "Type", "Gain (dB)", "NF (dB)", "Loss (dB)", "Chain gain (dB)", "Chain NF (dB)")
+        for column, heading in enumerate(headings):
+            grid.addWidget(QLabel(f"<b>{heading}</b>"), 0, column)
+            if column:
+                grid.setColumnStretch(column, 1)
+
+        self.stages: list[StageControls] = []
+        for index in range(4):
+            row = index + 1
+            data = saved[index] if isinstance(saved, list) and index < len(saved) else {}
+            data = data if isinstance(data, dict) else {}
+            kind = QComboBox()
+            kind.addItems(TYPES)
+            kind.setCurrentText(data.get("type") if data.get("type") in TYPES else "Bypass")
+            gain = self._db_input(-120, data.get("gain", 0))
+            noise = self._db_input(0, data.get("nf", 0))
+            loss = self._db_input(0, data.get("loss", 0))
+            loss.setToolTip("Attenuator loss is positive; NF equals loss at 290 K.")
+            stage = StageControls(kind, gain, noise, loss, self._result(), self._result())
+            self.stages.append(stage)
+            for col, widget in enumerate((QLabel(str(row)), kind, gain, noise, loss,
+                                          stage.cumulative_gain, stage.cumulative_nf)):
+                grid.addWidget(widget, row, col)
+            kind.setAccessibleName(f"Stage {row} type")
+            kind.currentIndexChanged.connect(self._calculate)
+            for spin, name in ((gain, "gain"), (noise, "noise figure"), (loss, "loss")):
+                spin.setAccessibleName(f"Stage {row} {name} in dB")
+                spin.valueChanged.connect(self._calculate)
+
+        self.total_gain = self._result()
+        self.total_nf = self._result()
+        self.total_gain.setStyleSheet("font-weight: bold; color: #1765b1;")
+        self.total_nf.setStyleSheet("font-weight: bold; color: #b85116;")
+        grid.addWidget(QLabel("<b>Total</b>"), 5, 0, 1, 5)
+        grid.addWidget(self.total_gain, 5, 5)
+        grid.addWidget(self.total_nf, 5, 6)
+        layout.addLayout(grid)
+        layout.addStretch()
+        self._calculate()
+
+    @staticmethod
+    def _db_input(minimum: int, value: float) -> QDoubleSpinBox:
+        box = QDoubleSpinBox()
+        box.setDecimals(3)
+        box.setRange(minimum, 120)
+        box.setSingleStep(0.1)
+        box.setValue(value if isinstance(value, (int, float)) and isfinite(value) else 0)
+        return box
+
+    @staticmethod
+    def _result() -> QLabel:
+        label = QLabel()
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        return label
+
+    def _calculate(self) -> None:
+        chain = []
+        for controls in self.stages:
+            amplifier = controls.kind.currentText() == "Amplifier"
+            controls.gain.setEnabled(amplifier)
+            controls.noise.setEnabled(amplifier)
+            controls.loss.setEnabled(controls.kind.currentText() == "Attenuator")
+            chain.append(controls.stage())
+            total = cascade(chain)
+            controls.cumulative_gain.setText(f"{total.gain_db:.3f}")
+            controls.cumulative_nf.setText(f"{total.nf_db:.3f}")
+        self.total_gain.setText(f"{total.gain_db:.3f} dB")
+        self.total_nf.setText(f"{total.nf_db:.3f} dB")
+
+    def persisted_stages(self) -> list[dict]:
+        return [
+            {"type": stage.kind.currentText(), "gain": stage.gain.value(),
+             "nf": stage.noise.value(), "loss": stage.loss.value()}
+            for stage in self.stages
+        ]

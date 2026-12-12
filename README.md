@@ -7,6 +7,7 @@ A Windows desktop application by F5JWF for measuring noise figure (NF) and gain 
 - **NF and gain sweeps:** run a single sweep or continuous measurements in direct mode or with an external downconverter and a fixed local oscillator. A guided receiver calibration supports a separate instrument averaging setting.
 - **Live results:** view NF and gain on separate axes, select points in the results table, and smooth the displayed traces without changing the raw readings. Export CSV, PNG, or PDF.
 - **Results memory:** save a sweep to a text file and reload it as an overlay without replacing the current measurement.
+- **NF LineUp:** calculate cumulative gain and noise figure for up to four amplifier or attenuator stages. Passive losses use the 290 K reference temperature.
 - **NF mismatch estimate:** enter the noise source output and DUT input return losses to show a tolerance band on the NF plot and a numerical value in the table. This estimates input mismatch only; it is not the total measurement uncertainty.
 - **ENR tables and calibration:** edit and import noise source tables, upload and verify them on the HP 8970A, or compare a reference noise source with a source under test. The comparative workflow supports path-loss corrections, an optional reference drift check, and CSV and JSON campaign exports.
 
