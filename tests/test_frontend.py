@@ -87,6 +87,39 @@ def test_nf_calibrate_highlight_follows_current_calibration(tmp_path, monkeypatc
         until(app, lambda: not window.thread.isRunning())
 
 
+def test_real_sweeps_require_a_compatible_calibration(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(SettingsService(tmp_path / "settings.json"), AppSettings())
+    view = window.measurement
+    requested, warnings = [], []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, body: warnings.append((title, body)))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    try:
+        with monkeypatch.context() as patches:
+            patches.setattr(window, "_submit", lambda action, payload: requested.append((action, payload)))
+            view.begin(view.config().frequencies())
+            previous_results = view.results
+            view.single.click()
+            view.auto.click()
+            assert not requested and view.results is previous_results
+            assert [title for title, _ in warnings] == ["Receiver calibration required"] * 2
+            window.calibration_config = view.config()
+            window._finish_calibration(True)
+            view.single.click()
+            assert requested[-1][0] == "Sweep" and requested[-1][1][1:] == (False, False)
+            view.stop.setValue(100)
+            view.single.click()
+            assert len(requested) == 2  # A single point on the already calibrated grid is allowed.
+            view.stop.setValue(105)
+            view.start.setValue(105)
+            view.single.click()
+            assert len(requested) == 2 and warnings[-1][0] == "Receiver calibration required"
+    finally:
+        window.close()
+        until(app, lambda: not window.thread.isRunning())
+
+
 def test_frontend_workflow_and_persistence(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     service = SettingsService(tmp_path / "settings.json")

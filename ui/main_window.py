@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.enr_campaign import Curve, PHASES
-from core.measurement import MHZ, SMOOTHING_FACTORS
+from core.measurement import MHZ, SMOOTHING_FACTORS, MeasurementConfig
 from ui.communication_worker import CommunicationWorker
 from ui.enr_loader import ENRLoaderWidget
 from ui.instrument_config import InstrumentConfigDialog
@@ -230,6 +230,12 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self._show_error("Sweep", str(exc))
             return
+        if not simulated and not (self.calibrated_here and self._calibration_matches(config)):
+            self._show_error(
+                "Receiver calibration required",
+                "No valid HP8970 calibration for this sweep. Use Calibrate in NF / Gain before starting a measurement.",
+            )
+            return
         if not simulated and self.working_enr_table is not None:
             low, high = (self.working_enr_table.points[i].frequency_hz for i in (0, -1))
             if points[0].rf_hz < low or points[-1].rf_hz > high:
@@ -407,23 +413,32 @@ class MainWindow(QMainWindow):
         self._calibration_label()
         self._submit("Calibrate receiver", (config, smoothing))
 
-    def _calibration_label(self) -> None:
+    def _calibration_matches(self, config: MeasurementConfig) -> bool:
         data = self.settings.receiver_calibration
         if not data:
-            self.measurement.calibrate.setStyleSheet("")
-            self.measurement.calibration.setText("Receiver calibration: Not calibrated (no session record)")
-            return
-        config = self.measurement._config()
-        compatible = (
+            return False
+        start, stop, step = data["range"]
+        return (
             data["model"] == self.settings.device_type
             and data["source"] == (self.measurement.enr_name or "Unknown")
-            and data["range"] == [config.start_hz, config.stop_hz, config.step_hz]
+            and step > 0
+            and start <= config.start_hz <= config.stop_hz <= stop
+            and (config.start_hz - start) % step == 0
+            and (config.start_hz == config.stop_hz or config.step_hz % step == 0)
             and data.get("address") == self._calibration_address()
             and data.get("mode") == config.mode
             and (config.mode == "Direct" or (
                 data.get("sideband") == config.sideband and data.get("lo_hz") == config.lo_hz
             ))
         )
+
+    def _calibration_label(self) -> None:
+        data = self.settings.receiver_calibration
+        if not data:
+            self.measurement.calibrate.setStyleSheet("")
+            self.measurement.calibration.setText("Receiver calibration: Not calibrated (no session record)")
+            return
+        compatible = self._calibration_matches(self.measurement._config())
         start, stop, step = (value / MHZ for value in data["range"])
         smoothing = data.get("smoothing")
         smoothing_detail = f" | Smoothing {smoothing}" if smoothing is not None else ""
