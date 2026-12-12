@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QMenu, QMessageBox
 
 from core.measurement import MHZ, MeasurementPoint
+from core.nf_uncertainty import NFUncertainty
 
 
 def smooth_trace(x: np.ndarray, values: np.ndarray, percent: float) -> np.ndarray:
@@ -65,6 +66,24 @@ class MeasurementPlot(pg.PlotWidget):
         self.gain_curve = self.plotItem.plot(pen=pg.mkPen(self.GAIN, width=2), connect="finite")
         self.nf_curve = pg.PlotDataItem(pen=pg.mkPen(self.NF, width=2), connect="finite")
         self.nf_view.addItem(self.nf_curve)
+        self.memory_gain = pg.PlotDataItem(pen=pg.mkPen("#587caa", width=1.5, style=Qt.PenStyle.DashLine),
+                                           symbol="o", symbolSize=4, symbolPen=None, symbolBrush="#587caa", connect="finite")
+        self.memory_nf = pg.PlotDataItem(pen=pg.mkPen("#775885", width=1.5, style=Qt.PenStyle.DashLine),
+                                         symbol="o", symbolSize=4, symbolPen=None, symbolBrush="#775885", connect="finite")
+        self.gain_view.addItem(self.memory_gain)
+        self.nf_view.addItem(self.memory_nf)
+        self.memory_legend = self.plotItem.addLegend(offset=(-12, 12), labelTextColor="#384554")
+        self.memory_legend.addItem(self.memory_gain, "Memory Gain")
+        self.memory_legend.addItem(self.memory_nf, "Memory NF")
+        self.nf_lower = pg.PlotCurveItem(pen=None, connect="finite")
+        self.nf_upper = pg.PlotCurveItem(pen=None, connect="finite")
+        self.nf_band = pg.FillBetweenItem(self.nf_lower, self.nf_upper, brush=(233, 153, 96, 95))
+        self.nf_isolated = pg.ErrorBarItem(pen=pg.mkPen((233, 153, 96, 160), width=4))
+        for item in (self.nf_lower, self.nf_upper, self.nf_band, self.nf_isolated):
+            self.nf_view.addItem(item, ignoreBounds=item is self.nf_band or item is self.nf_isolated)
+            item.setZValue(-1)
+        self.uncertainty = NFUncertainty()
+        self.memory_shown = False
         self.cursor = pg.InfiniteLine(pen=pg.mkPen("#586674", style=Qt.PenStyle.DashLine))
         self.gain_view.addItem(self.cursor, ignoreBounds=True)
         self.cursor.hide()
@@ -132,7 +151,41 @@ class MeasurementPlot(pg.PlotWidget):
         ]:
             curve.setVisible(self.options[name])
             symbols.setVisible(self.options[name] and self.options["Markers"])
+        self.memory_gain.setVisible(self.memory_shown and self.options["Gain"])
+        self.memory_nf.setVisible(self.memory_shown and self.options["NF"])
+        self.memory_legend.setVisible(self.memory_shown and (self.options["Gain"] or self.options["NF"]))
+        for band in (self.nf_lower, self.nf_upper, self.nf_band, self.nf_isolated):
+            band.setVisible(self.options["NF"] and self.uncertainty.enabled)
         self.select(self._selection)
+
+    def set_memory(self, points: tuple[MeasurementPoint, ...], visible: bool, simulated: bool) -> None:
+        self.memory_shown = bool(points) and visible
+        x = np.asarray([point.rf_hz for point in points], dtype=float) / MHZ
+        for curve, field in ((self.memory_gain, "gain_db"), (self.memory_nf, "nf_db")):
+            curve.setData(x, np.asarray([getattr(point, field) for point in points], dtype=float))
+        for _, label in self.memory_legend.items:
+            label.setText(label.text.removesuffix(" (simulated)") + (" (simulated)" if simulated else ""))
+        self._apply_options()
+
+    def set_uncertainty(self, uncertainty: NFUncertainty) -> None:
+        self.uncertainty = uncertainty
+        self._update_uncertainty(np.asarray(self.frequencies, dtype=float) / MHZ)
+        self._apply_options()
+
+    def _update_uncertainty(self, x: np.ndarray) -> None:
+        y = self.nf_display
+        if not self.uncertainty.enabled:
+            self.nf_lower.setData([], [])
+            self.nf_upper.setData([], [])
+            self.nf_isolated.setData(x=np.empty(0), y=np.empty(0))
+            return
+        width = self.uncertainty.mismatch_db
+        self.nf_lower.setData(x, y - width)
+        self.nf_upper.setData(x, y + width)
+        mask = np.isfinite(y)
+        padded = np.pad(mask, 1)
+        isolated = mask & ~padded[:-2] & ~padded[2:]
+        self.nf_isolated.setData(x=x[isolated], y=y[isolated], height=2 * width)
 
     def set_points(self, points: list[MeasurementPoint]) -> None:
         self.points = points
@@ -148,6 +201,7 @@ class MeasurementPlot(pg.PlotWidget):
             mask = np.isfinite(y)
             curve.setData(x, y)
             symbols.setData(x[mask], y[mask])
+        self._update_uncertainty(x)
         self.select(self._selection)
 
     def select(self, row: int | None) -> None:
@@ -168,6 +222,9 @@ class MeasurementPlot(pg.PlotWidget):
             gain = "-" if point.gain_db is None else f"{point.gain_db:.2f}"
             nf = "-" if point.nf_db is None else f"{point.nf_db:.2f}"
             tip = f"RF {x:.6f} MHz   Gain {gain} dB   NF {nf} dB"
+            allowance = self.uncertainty.allowance(point.nf_db)
+            if self.options["NF"] and allowance is not None:
+                tip += f"  |  Mismatch +/-{allowance:.3f} dB"
             if self.smoothing_percent and (point.gain_db is not None or point.nf_db is not None):
                 tip += (
                     f"\nSmoothed   Gain {self.gain_display[row]:.2f} dB"

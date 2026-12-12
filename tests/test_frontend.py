@@ -139,7 +139,7 @@ def test_frontend_workflow_and_persistence(tmp_path, monkeypatch):
         assert (tmp_path / "report.pdf").read_bytes().startswith(b"%PDF")
         window.start_sweep(True)
         until(app, lambda: view.sweep >= 2)
-        assert "Simulated" in view.table.item(20, 3).text()
+        assert "Simulated" in view.table.item(20, view.STATUS_COLUMN).text()
         window.stop()
         until(app, lambda: window.active is None)
         assert view.results[-1].status == "OK"

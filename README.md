@@ -25,6 +25,12 @@ Au premier lancement, l'application reprend la configuration du dossier voisin `
 - `Display Smoothing` applique une moyenne glissante aux courbes selon un pourcentage de la bande RF balayee. A 0 %, l'affichage utilise les valeurs brutes. Le tableau et le CSV conservent les valeurs brutes a tous les reglages.
 - Sur HP8970A, `Upload & Verify` envoie la table puis compare les valeurs ENR utilisees par l'appareil aux frequences de la table. `Verify on Instrument` effectue la meme lecture sans envoyer la table. Le detail indique les valeurs attendues, lues, les ecarts et les points non lus. Cette lecture peut retourner une valeur interpolee par le HP8970. Sur HP8970B, le choix du slot est disponible et les sequences d'upload et verification restent a valider.
 
+## Memoire et incertitude NF
+
+Dans **NF / Gain**, **Save Results** sauvegarde le balayage courant dans un fichier texte separe par tabulations, avec les frequences RF/FI/OL, le Gain, le NF et les statuts. **Load Results** ouvre ce fichier comme une trace de comparaison, sans remplacer le balayage courant. **Results memory** masque ou affiche la trace en pointilles et son onglet **Memory**. Le chemin du fichier et le choix d'affichage sont memorises.
+
+**Uncertainty** affiche la contribution de la desadaptation entre la sortie de la source de bruit et l'entree du DUT. Entrer les deux return losses en dB positifs. Pour un produit des modules de reflexion `rho = 10^(-(RL_NS + RL_DUT)/20)`, la demi-largeur de la bande est `-20 log10(1 - rho)` dB ([Keysight AN 57-2, etape 3](https://assets-us-01.kc-usercontent.com/ecb176a6-5a2e-0000-8943-84491e5fc8d1/cc4452d0-3b26-4a3f-9ef8-d50b8a2e34d5/5952-3706E.pdf#page=32)). La bande est centree sur le NF affiche, sans modifier les mesures. Cette estimation n'inclut ni l'incertitude ENR, ni le bruit du recepteur, ni les autres desadaptations du banc. Les return losses sont constantes sur la bande.
+
 ## Calibration comparative ENR (V4.0.0)
 
 1. Dans **ENR Loader > ENR Table**, charger puis verifier la table NS REF sur le HP8970A. Sur le HP8970B, verifier manuellement la table active, car la relecture des slots n'est pas prise en charge.

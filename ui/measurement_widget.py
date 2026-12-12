@@ -8,11 +8,13 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QFont, QKeySequence, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
-    QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
-    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core.measurement import MAX_POINTS, MHZ, SMOOTHING_FACTORS, MeasurementConfig, MeasurementPoint, export_csv
+from core.measurement_memory import MeasurementMemory
+from core.nf_uncertainty import NFUncertainty
 from ui.measurement_plot import MeasurementPlot
 
 
@@ -20,7 +22,8 @@ class ResultTable(QTableWidget):
     def keyPressEvent(self, event) -> None:
         if event.matches(QKeySequence.StandardKey.Copy):
             selection = sorted(index.row() for index in self.selectionModel().selectedRows())
-            text = ["\t".join(self.item(row, col).text() for col in range(self.columnCount())) for row in selection]
+            columns = [col for col in range(self.columnCount()) if not self.isColumnHidden(col)]
+            text = ["\t".join(self.item(row, col).text() for col in columns) for row in selection]
             QApplication.clipboard().setText("\n".join(text))
         else:
             super().keyPressEvent(event)
@@ -31,6 +34,8 @@ class NFGainWidget(QWidget):
     stop_requested = Signal()
     calibrate_requested = Signal()
     enr_changed = Signal()
+    STATUS_COLUMN = 4
+    UNCERTAINTY_COLUMN = 3
 
     def __init__(self, settings) -> None:
         super().__init__()
@@ -39,6 +44,13 @@ class NFGainWidget(QWidget):
         sizing = stored.pop("sizing", "Step")
         npoints = stored.pop("points", 1)
         self.enr_name = stored.pop("enr_name", "")
+        self.memory_path = stored.pop("memory_path", "")
+        memory_visible = stored.pop("memory_visible", False)
+        try:
+            self.uncertainty = NFUncertainty(**stored.pop("uncertainty", {}))
+        except (TypeError, ValueError):
+            self.uncertainty = NFUncertainty()
+        self.memory = MeasurementMemory(())
         encoded = MeasurementConfig(**stored)
         self.results: list[MeasurementPoint] = []
         self.result_enr_name = ""
@@ -97,6 +109,7 @@ class NFGainWidget(QWidget):
         meta.addWidget(self.simulation)
 
         self.plot = MeasurementPlot(settings.graph)
+        self.plot.set_uncertainty(self.uncertainty)
         self.display_smoothing = QDoubleSpinBox()
         self.display_smoothing.setRange(0, 100)
         self.display_smoothing.setDecimals(1)
@@ -107,13 +120,15 @@ class NFGainWidget(QWidget):
         self.display_smoothing.valueChanged.connect(self.plot.set_smoothing)
         form.addWidget(QLabel("Display Smoothing"), 4, 0)
         form.addWidget(self.display_smoothing, 5, 0)
-        self.table = ResultTable(0, 4)
-        self.table.setHorizontalHeaderLabels(["RF (MHz)", "Gain (dB)", "NF (dB)", "Status"])
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setMinimumHeight(150)
+        self.table = self._result_table(["RF (MHz)", "Gain (dB)", "NF (dB)", "NF +/- (dB)", "Status"])
+        self.table.setColumnHidden(self.UNCERTAINTY_COLUMN, not self.uncertainty.enabled)
+        self.table.horizontalHeaderItem(self.UNCERTAINTY_COLUMN).setToolTip("Source-to-DUT input mismatch allowance only.")
+        self.memory_table = self._result_table(["RF (MHz)", "Gain (dB)", "NF (dB)", "Status"])
+        self.result_tabs = QTabWidget()
+        self.result_tabs.addTab(self.table, "Current")
+        self.result_tabs.addTab(self.memory_table, "Memory")
+        self.result_tabs.setTabVisible(1, False)
+        self.result_tabs.tabBar().setAutoHide(True)
         self.table.itemSelectionChanged.connect(
             lambda: self.plot.select(self.table.currentRow() if self.table.selectedItems() else None)
         )
@@ -122,7 +137,7 @@ class NFGainWidget(QWidget):
         self.plot.export_csv.connect(self.save_csv)
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(self.plot)
-        splitter.addWidget(self.table)
+        splitter.addWidget(self.result_tabs)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
 
@@ -130,17 +145,27 @@ class NFGainWidget(QWidget):
         self.auto = QPushButton("Auto")
         self.halt = QPushButton("Stop")
         self.calibrate = QPushButton("Calibrate...")
+        self.save_memory_button = QPushButton("Save Results...")
+        self.load_memory_button = QPushButton("Load Results...")
+        self.memory_display = QCheckBox("Results memory")
+        self.uncertainty_button = QPushButton("Uncertainty...")
         self.pdf = QPushButton("Print PDF...")
         self.single.clicked.connect(lambda: self.start_requested.emit(False))
         self.auto.clicked.connect(lambda: self.start_requested.emit(True))
         self.halt.clicked.connect(self.stop_requested.emit)
         self.calibrate.clicked.connect(self.calibrate_requested.emit)
+        self.save_memory_button.clicked.connect(self.save_memory)
+        self.load_memory_button.clicked.connect(self.load_memory)
+        self.memory_display.toggled.connect(self._display_memory)
+        self.uncertainty_button.clicked.connect(self.edit_uncertainty)
         self.pdf.clicked.connect(self.save_pdf)
         buttons = QHBoxLayout()
-        for button in (self.single, self.auto, self.halt, self.calibrate):
+        for button in (self.single, self.auto, self.halt):
             buttons.addWidget(button)
         buttons.addStretch()
-        buttons.addWidget(self.pdf)
+        for button in (self.calibrate, self.save_memory_button, self.load_memory_button,
+                       self.memory_display, self.uncertainty_button, self.pdf):
+            buttons.addWidget(button)
         layout = QVBoxLayout(self)
         layout.addWidget(self.controls)
         layout.addLayout(meta)
@@ -156,7 +181,24 @@ class NFGainWidget(QWidget):
             self.sizing.setCurrentText(sizing)
             self.number.setValue(npoints)
         self.center.setValue(encoded.center_hz / MHZ)
+        if self.memory_path:
+            try:
+                self._load_memory(self.memory_path, bool(memory_visible))
+            except (OSError, ValueError):
+                self.memory_path = ""
+        self._display_memory(self.memory_display.isChecked())
         self.busy(False)
+
+    @staticmethod
+    def _result_table(headers: list[str]) -> ResultTable:
+        table = ResultTable(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setMinimumHeight(150)
+        return table
 
     @staticmethod
     def _frequency(hz: int) -> QDoubleSpinBox:
@@ -188,6 +230,8 @@ class NFGainWidget(QWidget):
         return asdict(self._config()) | {
             "simulation": self.simulation.isChecked(), "enr_name": self.enr_name,
             "sizing": self.sizing.currentText(), "points": self.number.value(),
+            "memory_path": self.memory_path, "memory_visible": self.memory_display.isChecked(),
+            "uncertainty": asdict(self.uncertainty),
         }
 
     def _update_grid(self) -> None:
@@ -227,10 +271,13 @@ class NFGainWidget(QWidget):
         self.enr_label.setToolTip(self.enr_name)
 
     def busy(self, busy: bool, sweeping: bool = False) -> None:
-        for widget in (self.controls, self.simulation, self.confirm_enr, self.single, self.auto, self.calibrate):
+        self.acquiring = busy
+        for widget in (self.controls, self.simulation, self.confirm_enr, self.single, self.auto, self.calibrate,
+                       self.load_memory_button, self.uncertainty_button):
             widget.setEnabled(not busy)
         self.halt.setEnabled(busy and sweeping)
         self.pdf.setEnabled(bool(self.results))
+        self._update_save_memory()
 
     def begin(self, points: list[MeasurementPoint]) -> None:
         self.results = points.copy()
@@ -238,6 +285,7 @@ class NFGainWidget(QWidget):
         self.result_simulation = self.simulation.isChecked()
         self.row_by_frequency = {point.rf_hz: index for index, point in enumerate(points)}
         self.sweep = 0
+        self.result_tabs.setCurrentWidget(self.table)
         self.table.clearContents()
         self.table.setRowCount(len(points))
         for row, point in enumerate(points):
@@ -271,6 +319,7 @@ class NFGainWidget(QWidget):
         for row, point in enumerate(self.results):
             if point.status == "Pending":
                 self._render_row(row, point, "Stopped" if stopped else "Not acquired")
+        self._update_save_memory()
         return sum(point.status == "OK" for point in self.results)
 
     def _render_row(self, row: int, point: MeasurementPoint, status: str | None = None) -> None:
@@ -279,7 +328,8 @@ class NFGainWidget(QWidget):
             status = f"{'Simulated previous' if self.result_simulation else 'Previous'} #{point.sweep}"
         elif status == "OK":
             status = f"{'Simulated' if self.result_simulation else 'OK'} #{point.sweep}"
-        values = [f"{point.rf_hz / MHZ:.6f}", self._db(point.gain_db), self._db(point.nf_db), status]
+        values = [f"{point.rf_hz / MHZ:.6f}", self._db(point.gain_db), self._db(point.nf_db),
+                  self._allowance_text(point), status]
         for column, value in enumerate(values):
             item = self.table.item(row, column)
             if item is None:
@@ -289,6 +339,7 @@ class NFGainWidget(QWidget):
             item.setToolTip(value)
 
     def _select_row(self, row: int) -> None:
+        self.result_tabs.setCurrentWidget(self.table)
         self.table.selectRow(row)
         self.table.scrollToItem(self.table.item(row, 0))
 
@@ -296,9 +347,110 @@ class NFGainWidget(QWidget):
     def _db(value: float | None) -> str:
         return "" if value is None else f"{value:.2f}"
 
-    def _export(self, extension: str, save) -> None:
+    def _allowance_text(self, point: MeasurementPoint) -> str:
+        allowance = self.uncertainty.allowance(point.nf_db)
+        return "" if allowance is None else f"{allowance:.3f}"
+
+    def _update_save_memory(self) -> None:
+        self.save_memory_button.setEnabled(not self.acquiring and any(
+            p.gain_db is not None or p.nf_db is not None for p in self.results
+        ))
+
+    def save_memory(self) -> None:
+        self._export("txt", self._write_memory, "Save Results")
+
+    def _write_memory(self, path: str) -> None:
+        points = tuple(replace(p, status=self.table.item(row, self.STATUS_COLUMN).text())
+                       for row, p in enumerate(self.results))
+        MeasurementMemory(points, self.result_simulation, self.result_enr_name).save(path)
+
+    def load_memory(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Load Results Memory", self.memory_path, "Results text (*.txt)")
+        if path:
+            try:
+                self._load_memory(path)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Results memory", str(exc))
+
+    def _load_memory(self, path: str, visible: bool = True) -> None:
+        self.memory = MeasurementMemory.load(path)
+        self.memory_path = path
+        self.memory_table.setRowCount(len(self.memory.points))
+        for row, point in enumerate(self.memory.points):
+            for col, value in enumerate((f"{point.rf_hz / MHZ:.6f}", self._db(point.gain_db),
+                                         self._db(point.nf_db), point.status)):
+                self.memory_table.setItem(row, col, QTableWidgetItem(value))
+        self.result_tabs.setTabText(1, "Memory (simulated)" if self.memory.simulated else "Memory")
+        self.memory_display.setToolTip(Path(path).name)
+        previous = self.memory_display.blockSignals(True)
+        self.memory_display.setChecked(visible)
+        self.memory_display.blockSignals(previous)
+        self._display_memory(visible)
+
+    def _display_memory(self, visible: bool) -> None:
+        has_memory = bool(self.memory.points)
+        self.memory_display.setEnabled(has_memory)
+        self.result_tabs.setTabVisible(1, has_memory and visible)
+        self.plot.set_memory(self.memory.points, visible, self.memory.simulated)
+        if has_memory and visible and not self.results:
+            self.result_tabs.setCurrentWidget(self.memory_table)
+
+    def edit_uncertainty(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("NF Uncertainty")
+        form = QFormLayout(dialog)
+        enabled = QCheckBox("Uncertainty Display enable")
+        enabled.setChecked(self.uncertainty.enabled)
+        form.addRow(enabled)
+        fields = []
+        for label, value in (("Return loss NS (output)", self.uncertainty.rl_ns),
+                             ("Return loss DUT (input)", self.uncertainty.rl_dut)):
+            spin = QDoubleSpinBox()
+            spin.setDecimals(2)
+            spin.setRange(0, 150)
+            spin.setSuffix(" dB")
+            spin.setValue(value)
+            form.addRow(label, spin)
+            fields.append(spin)
+        preview = QLabel()
+        preview.setWordWrap(True)
+        form.addRow(preview)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+
+        def candidate():
+            return NFUncertainty(enabled.isChecked(), *(spin.value() for spin in fields))
+
+        def update_preview():
+            try:
+                bound = candidate().mismatch_db
+            except ValueError as exc:
+                preview.setText(str(exc))
+                buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+            else:
+                preview.setText(f"Input mismatch allowance: +/-{bound:.3f} dB (not total NF uncertainty).")
+                buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+
+        for spin in fields:
+            spin.valueChanged.connect(update_preview)
+        update_preview()
+        if dialog.exec():
+            self.set_uncertainty(candidate())
+
+    def set_uncertainty(self, uncertainty: NFUncertainty) -> None:
+        self.uncertainty = uncertainty
+        self.plot.set_uncertainty(uncertainty)
+        self.table.setColumnHidden(self.UNCERTAINTY_COLUMN, not uncertainty.enabled)
+        for row, point in enumerate(self.results):
+            item = self.table.item(row, self.UNCERTAINTY_COLUMN)
+            item.setText(self._allowance_text(point))
+            item.setToolTip("Source-to-DUT input mismatch allowance only.")
+
+    def _export(self, extension: str, save, title: str | None = None) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, f"Export {extension.upper()}", f"HP8970.{extension}", f"{extension.upper()} (*.{extension})"
+            self, title or f"Export {extension.upper()}", f"HP8970.{extension}", f"{extension.upper()} (*.{extension})"
         )
         if path:
             try:
@@ -309,7 +461,7 @@ class NFGainWidget(QWidget):
     def save_csv(self) -> None:
         if not self.results:
             return
-        rows = [replace(point, status=self.table.item(row, 3).text()) for row, point in enumerate(self.results)]
+        rows = [replace(point, status=self.table.item(row, self.STATUS_COLUMN).text()) for row, point in enumerate(self.results)]
         self._export("csv", lambda path: export_csv(path, rows))
 
     def save_png(self) -> None:
@@ -333,8 +485,10 @@ class NFGainWidget(QWidget):
         window = "Unavailable"
         if timestamps:
             window = f"{timestamps[0]:%Y-%m-%d %H:%M:%S %z} to {timestamps[-1]:%Y-%m-%d %H:%M:%S %z}"
+        columns = [c for c in range(self.table.columnCount()) if not self.table.isColumnHidden(c)]
+        headers = "".join(f"<th>{escape(self.table.horizontalHeaderItem(c).text())}</th>" for c in columns)
         rows = [
-            "<tr>" + "".join(f"<td>{escape(self.table.item(r, c).text())}</td>" for c in range(4)) + "</tr>"
+            "<tr>" + "".join(f"<td>{escape(self.table.item(r, c).text())}</td>" for c in columns) + "</tr>"
             for r in range(self.table.rowCount())
         ]
         document = QTextDocument()
@@ -346,6 +500,10 @@ class NFGainWidget(QWidget):
             f"<br>Display smoothing: {self.plot.smoothing_percent:g}% BW (chart)"
             if self.plot.smoothing_percent else ""
         )
+        mismatch = (
+            f"<br>Input mismatch only: RL NS {self.uncertainty.rl_ns:g} dB, RL DUT {self.uncertainty.rl_dut:g} dB"
+            if self.uncertainty.enabled else ""
+        )
         writer = QPdfWriter(path)
         writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
         writer.setResolution(96)
@@ -353,10 +511,10 @@ class NFGainWidget(QWidget):
         chart_width = 600
         document.setHtml(
             f"<h1>{escape(title)}</h1>{simulated}<p>Measurement {window}<br>"
-            f"ENR table: {escape(self.result_enr_name or 'Unknown')}{smoothing}</p>"
+            f"ENR table: {escape(self.result_enr_name or 'Unknown')}{smoothing}{mismatch}</p>"
             f'<img src="chart.png" width="{chart_width}"><br><br>'
             '<table width="100%" border="1" cellspacing="0" cellpadding="4">'
-            "<thead><tr><th>RF (MHz)</th><th>Gain (dB)</th><th>NF (dB)</th><th>Status</th></tr></thead>"
+            f"<thead><tr>{headers}</tr></thead>"
             + "".join(rows) + "</table>"
         )
         document.print_(writer)
