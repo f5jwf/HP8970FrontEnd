@@ -211,9 +211,11 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         assert lineup.stage_count.value() == 4
         assert lineup.stage_count.maximum() == len(lineup.stages) == 10
         pad, amplifier, *_ = lineup.stages
+        assert not amplifier.device.text()
         pad.kind.setCurrentText("Attenuator")
         pad.loss.setValue(3)
         amplifier.kind.setCurrentText("Amplifier")
+        amplifier.device.setText("LNA 8.4 GHz")
         amplifier.gain.setValue(20)
         amplifier.noise.setValue(1)
         assert not pad.gain.isEnabled() and not amplifier.loss.isEnabled()
@@ -228,6 +230,7 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         assert lineup.total_gain.text() == "15.000 dB"
         lineup.stage_count.setValue(1)
         assert amplifier.kind.isHidden()
+        assert amplifier.device.isHidden()
         assert lineup.total_gain.text() == "-3.000 dB"
         assert lineup.total_nf.text() == "3.000 dB"
     finally:
@@ -241,6 +244,7 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         reopened.nf_lineup.stage_count.setValue(2)
         assert not reopened.nf_lineup.stages[1].kind.isHidden()
         assert reopened.nf_lineup.stages[1].gain.value() == 20
+        assert reopened.nf_lineup.stages[1].device.text() == "LNA 8.4 GHz"
         assert reopened.nf_lineup.total_nf.text() == "4.000 dB"
         reopened.nf_lineup.stage_count.setValue(10)
         assert reopened.nf_lineup.total_gain.text() == "15.000 dB"

@@ -5,7 +5,7 @@ from math import isfinite
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core.nf_lineup import Stage, cascade
@@ -18,6 +18,7 @@ MAX_STAGES = 10
 @dataclass
 class StageControls:
     kind: QComboBox
+    device: QLineEdit
     gain: QDoubleSpinBox
     noise: QDoubleSpinBox
     loss: QDoubleSpinBox
@@ -57,11 +58,11 @@ class NFLineUpWidget(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(9)
-        headings = ("Stage", "Type", "Gain (dB)", "NF (dB)", "Loss (dB)", "Chain gain (dB)", "Chain NF (dB)")
+        headings = ("Stage", "Type", "Device", "Gain (dB)", "NF (dB)", "Loss (dB)", "Chain gain (dB)", "Chain NF (dB)")
         for column, heading in enumerate(headings):
             grid.addWidget(QLabel(f"<b>{heading}</b>"), 0, column)
             if column:
-                grid.setColumnStretch(column, 1)
+                grid.setColumnStretch(column, 2 if heading == "Device" else 1)
 
         self.stages: list[StageControls] = []
         self.stage_rows: list[tuple[QWidget, ...]] = []
@@ -72,13 +73,16 @@ class NFLineUpWidget(QWidget):
             kind = QComboBox()
             kind.addItems(TYPES)
             kind.setCurrentText(data.get("type") if data.get("type") in TYPES else "Bypass")
+            name = data.get("device")
+            device = QLineEdit(name if isinstance(name, str) else "")
+            device.setAccessibleName(f"Stage {row} device name")
             gain = self._db_input(-120, data.get("gain", 0))
             noise = self._db_input(0, data.get("nf", 0))
             loss = self._db_input(0, data.get("loss", 0))
             loss.setToolTip("Attenuator loss is positive; NF equals loss at 290 K.")
-            stage = StageControls(kind, gain, noise, loss, self._result(), self._result())
+            stage = StageControls(kind, device, gain, noise, loss, self._result(), self._result())
             self.stages.append(stage)
-            widgets = (QLabel(str(row)), kind, gain, noise, loss, stage.cumulative_gain, stage.cumulative_nf)
+            widgets = (QLabel(str(row)), kind, device, gain, noise, loss, stage.cumulative_gain, stage.cumulative_nf)
             self.stage_rows.append(widgets)
             for col, widget in enumerate(widgets):
                 grid.addWidget(widget, row, col)
@@ -92,9 +96,9 @@ class NFLineUpWidget(QWidget):
         self.total_nf = self._result()
         self.total_gain.setStyleSheet("font-weight: bold; color: #1765b1;")
         self.total_nf.setStyleSheet("font-weight: bold; color: #b85116;")
-        grid.addWidget(QLabel("<b>Total</b>"), MAX_STAGES + 1, 0, 1, 5)
-        grid.addWidget(self.total_gain, MAX_STAGES + 1, 5)
-        grid.addWidget(self.total_nf, MAX_STAGES + 1, 6)
+        grid.addWidget(QLabel("<b>Total</b>"), MAX_STAGES + 1, 0, 1, len(headings) - 2)
+        grid.addWidget(self.total_gain, MAX_STAGES + 1, len(headings) - 2)
+        grid.addWidget(self.total_nf, MAX_STAGES + 1, len(headings) - 1)
         page.addLayout(grid)
         page.addStretch()
         scroll.setWidget(content)
@@ -140,7 +144,7 @@ class NFLineUpWidget(QWidget):
 
     def persisted_stages(self) -> list[dict]:
         return [
-            {"type": stage.kind.currentText(), "gain": stage.gain.value(),
+            {"type": stage.kind.currentText(), "device": stage.device.text(), "gain": stage.gain.value(),
              "nf": stage.noise.value(), "loss": stage.loss.value()}
             for stage in self.stages
         ]
