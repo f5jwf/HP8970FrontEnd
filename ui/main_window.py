@@ -56,7 +56,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.measurement = NFGainWidget(settings)
         self.enr = ENRLoaderWidget(settings)
-        self.nf_lineup = NFLineUpWidget(settings.nf_lineup)
+        self.nf_lineup = NFLineUpWidget(settings.nf_lineup, settings.nf_lineup_count)
         self.tabs.addTab(self.measurement, "NF / Gain")
         self.tabs.addTab(self.enr, "ENR Loader")
         self.tabs.addTab(self.nf_lineup, "NF LineUp")
@@ -153,6 +153,7 @@ class MainWindow(QMainWindow):
         self.settings.last_active_tab = self.enr.tabText(self.enr.currentIndex())
         self.settings.enr_calibration = self.enr.campaign.data.to_dict()
         self.settings.nf_lineup = self.nf_lineup.persisted_stages()
+        self.settings.nf_lineup_count = self.nf_lineup.stage_count.value()
         self.settings_service.save(self.settings)
 
     def configure(self) -> None:

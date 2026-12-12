@@ -46,6 +46,7 @@ class AppSettings:
     calibration_rows: list[dict] | None = None
     enr_calibration: dict = field(default_factory=dict)
     nf_lineup: list[dict] = field(default_factory=list)
+    nf_lineup_count: int = 4
 
 
 class SettingsService:

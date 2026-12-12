@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from math import isfinite
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 from core.nf_lineup import Stage, cascade
 
 
 TYPES = ("Bypass", "Amplifier", "Attenuator")
+MAX_STAGES = 4
 
 
 @dataclass
@@ -30,9 +31,21 @@ class StageControls:
 
 
 class NFLineUpWidget(QWidget):
-    def __init__(self, saved: list[dict]) -> None:
+    def __init__(self, saved: list[dict], count: int) -> None:
         super().__init__()
         layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        count_label = QLabel("Stages")
+        self.stage_count = QSpinBox()
+        self.stage_count.setRange(1, MAX_STAGES)
+        self.stage_count.setValue(count if isinstance(count, int) else MAX_STAGES)
+        self.stage_count.setAccessibleName("Number of stages")
+        count_label.setBuddy(self.stage_count)
+        controls.addWidget(count_label)
+        controls.addWidget(self.stage_count)
+        controls.addStretch()
+        layout.addLayout(controls)
+
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(9)
@@ -43,7 +56,8 @@ class NFLineUpWidget(QWidget):
                 grid.setColumnStretch(column, 1)
 
         self.stages: list[StageControls] = []
-        for index in range(4):
+        self.stage_rows: list[tuple[QWidget, ...]] = []
+        for index in range(MAX_STAGES):
             row = index + 1
             data = saved[index] if isinstance(saved, list) and index < len(saved) else {}
             data = data if isinstance(data, dict) else {}
@@ -56,8 +70,9 @@ class NFLineUpWidget(QWidget):
             loss.setToolTip("Attenuator loss is positive; NF equals loss at 290 K.")
             stage = StageControls(kind, gain, noise, loss, self._result(), self._result())
             self.stages.append(stage)
-            for col, widget in enumerate((QLabel(str(row)), kind, gain, noise, loss,
-                                          stage.cumulative_gain, stage.cumulative_nf)):
+            widgets = (QLabel(str(row)), kind, gain, noise, loss, stage.cumulative_gain, stage.cumulative_nf)
+            self.stage_rows.append(widgets)
+            for col, widget in enumerate(widgets):
                 grid.addWidget(widget, row, col)
             kind.setAccessibleName(f"Stage {row} type")
             kind.currentIndexChanged.connect(self._calculate)
@@ -69,12 +84,13 @@ class NFLineUpWidget(QWidget):
         self.total_nf = self._result()
         self.total_gain.setStyleSheet("font-weight: bold; color: #1765b1;")
         self.total_nf.setStyleSheet("font-weight: bold; color: #b85116;")
-        grid.addWidget(QLabel("<b>Total</b>"), 5, 0, 1, 5)
-        grid.addWidget(self.total_gain, 5, 5)
-        grid.addWidget(self.total_nf, 5, 6)
+        grid.addWidget(QLabel("<b>Total</b>"), MAX_STAGES + 1, 0, 1, 5)
+        grid.addWidget(self.total_gain, MAX_STAGES + 1, 5)
+        grid.addWidget(self.total_nf, MAX_STAGES + 1, 6)
         layout.addLayout(grid)
         layout.addStretch()
-        self._calculate()
+        self.stage_count.valueChanged.connect(self._apply_stage_count)
+        self._apply_stage_count()
 
     @staticmethod
     def _db_input(minimum: int, value: float) -> QDoubleSpinBox:
@@ -92,9 +108,15 @@ class NFLineUpWidget(QWidget):
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         return label
 
+    def _apply_stage_count(self) -> None:
+        for index, row in enumerate(self.stage_rows):
+            for widget in row:
+                widget.setVisible(index < self.stage_count.value())
+        self._calculate()
+
     def _calculate(self) -> None:
         chain = []
-        for controls in self.stages:
+        for controls in self.stages[:self.stage_count.value()]:
             amplifier = controls.kind.currentText() == "Amplifier"
             controls.gain.setEnabled(amplifier)
             controls.noise.setEnabled(amplifier)

@@ -219,12 +219,21 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         assert pad.cumulative_gain.text() == "-3.000"
         assert lineup.total_gain.text() == "17.000 dB"
         assert lineup.total_nf.text() == "4.000 dB"
+        lineup.stage_count.setValue(1)
+        assert amplifier.kind.isHidden()
+        assert lineup.total_gain.text() == "-3.000 dB"
+        assert lineup.total_nf.text() == "3.000 dB"
     finally:
         window.close()
         until(app, lambda: not window.thread.isRunning())
 
     reopened = MainWindow(service, service.load())
     try:
+        assert reopened.nf_lineup.stage_count.value() == 1
+        assert reopened.nf_lineup.total_nf.text() == "3.000 dB"
+        reopened.nf_lineup.stage_count.setValue(2)
+        assert not reopened.nf_lineup.stages[1].kind.isHidden()
+        assert reopened.nf_lineup.stages[1].gain.value() == 20
         assert reopened.nf_lineup.total_nf.text() == "4.000 dB"
         reopened.nf_lineup.stages[0].kind.setCurrentText("Bypass")
         assert reopened.nf_lineup.total_nf.text() == "1.000 dB"
