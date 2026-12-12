@@ -116,6 +116,19 @@ def test_calibration_error_is_not_reported_as_complete():
     assert transport.commands[-4:] == ["W0T0", "E0", "V1F0", "++loc"]
 
 
+def test_status_96_reports_instrument_error_without_inventing_an_e_code():
+    transport = Bench()
+    transport.status = iter(["0", "96"])
+    driver = HP8970ADriver(transport)
+    with pytest.raises(ValueError, match="96 / 0x60") as error:
+        driver.calibrate_receiver(USB, 4, Event())
+    message = str(error.value)
+    assert "instrument error, service request" in message
+    assert "Calibration not accepted" in message and "volatile error" in message
+    assert "Downconverter USB, LO 7100 MHz" in message and "physical input 1200 to 1400 MHz" in message
+    assert "E27" not in message and "E96" not in message
+
+
 def test_e20_stops_corrected_measurements_and_explains_calibration():
     transport = Bench()
     transport.response = "+01200E+06,+90000E+06,+90020E+06"

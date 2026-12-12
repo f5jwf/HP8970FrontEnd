@@ -235,12 +235,7 @@ class HP8970BaseDriver:
                 status = int(self.transport.query("++spoll"))
                 self.last_status = status
                 if status & (4 | 32):
-                    raise ValueError(
-                        f"{self.device_type} calibration error (GPIB status byte {status}"
-                        f"{f' / 0x{status:02X}' if self.enr_campaign else ''}, "
-                        f"{config.mode}, {config.start_hz / MHZ:g} to {config.stop_hz / MHZ:g} MHz, smoothing {smoothing}). "
-                        "Check the instrument display for its E-code."
-                    )
+                    raise ValueError(self._calibration_error(status, config, smoothing))
                 if status & 2:
                     self.logger.info("%s calibration complete (status byte %s, smoothing %s)", self.device_type, status, smoothing)
                     return True
@@ -254,6 +249,31 @@ class HP8970BaseDriver:
                 self.configure_mode(config)
                 self.set_smoothing(config.smoothing)
                 self.transport.write("++loc")
+
+    def _calibration_error(self, status: int, config: MeasurementConfig, smoothing: int) -> str:
+        flags = []
+        if status & 32:
+            flags.append("instrument error")
+        if status & 4:
+            flags.append("HP-IB command error")
+        if status & 2:
+            flags.append("completion with error")
+        if status & 64:
+            flags.append("service request")
+        input_range = f"{config.start_hz / MHZ:g} to {config.stop_hz / MHZ:g} MHz"
+        mode = config.mode
+        if mode == "Downconverter":
+            mode += f" {config.sideband}, LO {config.lo_hz / MHZ:g} MHz"
+        message = (
+            f"{self.device_type} calibration error: GPIB status byte {status} / 0x{status:02X} "
+            f"({', '.join(flags)}).\n"
+            f"{mode}; physical input {input_range}; smoothing {smoothing}.\n"
+            "Calibration not accepted. The status byte does not contain an E-code. "
+            "A serial poll can clear a volatile error from the front panel."
+        )
+        if status & 32:
+            message += "\nCheck the noise source RF and drive connections and the active ENR table before retrying."
+        return message
 
     def finish_measurement(self) -> None:
         self.transport.write("W0T0")
