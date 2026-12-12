@@ -208,7 +208,8 @@ def test_nf_lineup_updates_and_persists(tmp_path):
     window = MainWindow(service, AppSettings())
     lineup = window.nf_lineup
     try:
-        assert len(lineup.stages) == 4
+        assert lineup.stage_count.value() == 4
+        assert lineup.stage_count.maximum() == len(lineup.stages) == 10
         pad, amplifier, *_ = lineup.stages
         pad.kind.setCurrentText("Attenuator")
         pad.loss.setValue(3)
@@ -219,6 +220,12 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         assert pad.cumulative_gain.text() == "-3.000"
         assert lineup.total_gain.text() == "17.000 dB"
         assert lineup.total_nf.text() == "4.000 dB"
+        lineup.stage_count.setValue(10)
+        last = lineup.stages[-1]
+        last.kind.setCurrentText("Attenuator")
+        last.loss.setValue(2)
+        assert not last.kind.isHidden()
+        assert lineup.total_gain.text() == "15.000 dB"
         lineup.stage_count.setValue(1)
         assert amplifier.kind.isHidden()
         assert lineup.total_gain.text() == "-3.000 dB"
@@ -235,6 +242,9 @@ def test_nf_lineup_updates_and_persists(tmp_path):
         assert not reopened.nf_lineup.stages[1].kind.isHidden()
         assert reopened.nf_lineup.stages[1].gain.value() == 20
         assert reopened.nf_lineup.total_nf.text() == "4.000 dB"
+        reopened.nf_lineup.stage_count.setValue(10)
+        assert reopened.nf_lineup.total_gain.text() == "15.000 dB"
+        reopened.nf_lineup.stage_count.setValue(2)
         reopened.nf_lineup.stages[0].kind.setCurrentText("Bypass")
         assert reopened.nf_lineup.total_nf.text() == "1.000 dB"
     finally:

@@ -4,13 +4,15 @@ from dataclasses import dataclass
 from math import isfinite
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+)
 
 from core.nf_lineup import Stage, cascade
 
 
 TYPES = ("Bypass", "Amplifier", "Attenuator")
-MAX_STAGES = 4
+MAX_STAGES = 10
 
 
 @dataclass
@@ -46,6 +48,12 @@ class NFLineUpWidget(QWidget):
         controls.addStretch()
         layout.addLayout(controls)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        page = QVBoxLayout(content)
+        page.setContentsMargins(0, 0, 0, 0)
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(9)
@@ -87,8 +95,10 @@ class NFLineUpWidget(QWidget):
         grid.addWidget(QLabel("<b>Total</b>"), MAX_STAGES + 1, 0, 1, 5)
         grid.addWidget(self.total_gain, MAX_STAGES + 1, 5)
         grid.addWidget(self.total_nf, MAX_STAGES + 1, 6)
-        layout.addLayout(grid)
-        layout.addStretch()
+        page.addLayout(grid)
+        page.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
         self.stage_count.valueChanged.connect(self._apply_stage_count)
         self._apply_stage_count()
 
