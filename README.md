@@ -13,7 +13,9 @@ A Windows desktop application by F5JWF for measuring noise figure (NF) and gain 
 
 ## Get Started
 
-Install Python 3.12 on Windows. From the repository directory, run:
+Download **HP8970Frontend-Setup.exe** from [GitHub Releases](https://github.com/f5jwf/HP8970FrontEnd/releases) and run it on 64-bit Windows 10 (1809 or later) or 11. The installer includes Python and Qt and does not require administrator rights. Start **HP8970 Frontend** from the Start menu. Installed settings and logs are stored separately from the program in `%LOCALAPPDATA%\F5JWF\HP8970 Frontend`.
+
+To run from source instead, install Python 3.12 and run:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -25,4 +27,15 @@ After setup, you can also double-click `HP8970 Frontend.cmd`. For real measureme
 
 **Hardware notes:** Automated ENR upload and readback are available only on the HP 8970A. On the HP 8970B, check the active ENR table manually. Downconverter measurements require an external LO and a setup that rejects the image frequency. The application does not control an HP 8566B.
 
-See [the project documentation](doc/) for the detailed specifications.
+See the [V4.0.13 user guide](doc/HP8970FrontEnd_User_Guide_V4.0.13.docx) for bench procedures and troubleshooting. Historical specifications are in [doc/](doc/).
+
+## Build the Installer
+
+On Windows, install 64-bit Python 3.12 and Inno Setup 6.7. Create the virtual environment above, install the build dependencies, and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\installer\build.ps1
+```
+
+The result is `dist\installer\HP8970Frontend-Setup.exe`. To compile with an Inno Setup instance outside the usual install locations, pass `-InnoCompiler` with its `ISCC.exe` path.

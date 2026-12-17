@@ -1,0 +1,5 @@
+-r requirements.txt
+PySide6-Essentials==6.12.1
+pyqtgraph==0.14.0
+numpy==2.5.5
+pyinstaller==6.22.0
